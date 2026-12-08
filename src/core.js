@@ -1,0 +1,349 @@
+// Core: settings, the character book, the translation pipeline and per-message state.
+//
+// Storage policy
+// - The translation of a message lives in message.extra.display_text, SillyTavern's own
+//   field. ST renders it with or without this extension, so translations survive even if
+//   Prism is removed.
+// - message.extra.prism = { h, n, alt?, p? } marks a translation as Prism's: h = hash of the
+//   source it belongs to, n = nuance used, alt = older versions kept for comparison,
+//   p = 1 when only some paragraphs were translated.
+// - A line-level cache in IndexedDB (lib/cache.js) avoids paying twice for the same line.
+
+import { hash, segmentize, assemble, extractBodies, numbered, parseNumbered, tidy, batches, suspicious } from '../lib/segment.js';
+import { buildSystem, buildUser, presetMessages, promptFor } from '../lib/prompt.js';
+import { callModel, cancelledError } from '../lib/api.js';
+import { isInLanguage } from '../lib/lang.js';
+import { cacheGet, cacheSet } from '../lib/cache.js';
+
+export const MODULE = 'prism_translator';
+export const ctx = () => SillyTavern.getContext();
+
+export const DEFAULTS = Object.freeze({
+    enabled: true,
+    // when to translate
+    autoTranslate: true,
+    autoGreeting: false,
+    translateUser: false,
+    skipSameLang: true,
+    retranslateOnEdit: true,
+    viewLang: 'Korean',
+    storyLang: 'English',
+    // style
+    nuance: 3,
+    contextOn: true,
+    contextCount: 2,
+    keepWords: '',
+    readerNotes: '',
+    // reading
+    tapOriginal: true,
+    origMode: 'below',          // below | bubble | replace
+    paraActions: true,          // retranslate / edit buttons under a tapped paragraph
+    paraTapTranslate: true,     // tap an untranslated paragraph -> "translate this paragraph" chip
+    // buttons
+    btnPlace: 'menu',           // menu | bar
+    btns: { tr: true, redo: true, versions: true, edit: true },
+    inputButton: true,
+    // model
+    apiMode: 'main',
+    profileId: '',
+    profileTemperature: '',
+    proxy: { provider: 'openai', url: '', key: '', model: '', temperature: 0.4 },
+    maxTokens: 4000,
+    concurrency: 2,
+    // prompt
+    promptMode: 'translator',   // translator | preset
+    langPrompts: {},
+    // book
+    useBook: true,
+    scan: { chat: true, chatCount: 20, card: false, world: false, worldBooks: [], worldMode: 'all', worldPicked: {} },
+    books: {},
+    // storage
+    keepVersions: 3,
+    clearAltOnMerge: true,
+    cacheOn: true,
+    cacheMax: 3000,
+});
+
+export function S() {
+    const all = ctx().extensionSettings;
+    if (!all[MODULE]) all[MODULE] = structuredClone(DEFAULTS);
+    const s = all[MODULE];
+    for (const [k, v] of Object.entries(DEFAULTS)) {
+        if (!Object.hasOwn(s, k)) s[k] = structuredClone(v);
+        else if (v && typeof v === 'object' && !Array.isArray(v) && k !== 'books' && k !== 'langPrompts') {
+            for (const [k2, v2] of Object.entries(v)) if (!Object.hasOwn(s[k], k2)) s[k][k2] = structuredClone(v2);
+        }
+    }
+    if (Object.hasOwn(s, 'scanMessages')) { s.scan.chatCount = s.scanMessages; delete s.scanMessages; }
+    return s;
+}
+export const save = () => ctx().saveSettingsDebounced();
+export const esc = (t) => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/* ---------------- concurrency ---------------- */
+
+let running = 0;
+const queue = [];
+export async function withSlot(fn) {
+    const s = S();
+    // The 'main' route goes through generateRaw, which keeps global state: one at a time.
+    const max = s.apiMode === 'main' ? 1 : Math.max(1, Math.min(6, Number(s.concurrency) || 2));
+    while (running >= max) await new Promise(r => queue.push(r));
+    running++;
+    try { return await fn(); } finally { running--; queue.shift()?.(); }
+}
+
+/* ---------------- book (voices + glossary), per character or group ---------------- */
+
+export function bookOwner() {
+    const c = ctx();
+    if (c.groupId) {
+        const g = c.groups?.find(x => x.id === c.groupId);
+        return { key: `g:${c.groupId}`, name: g?.name || '그룹' };
+    }
+    const ch = c.characters?.[c.characterId];
+    return ch ? { key: `c:${ch.avatar}`, name: ch.name } : null;
+}
+
+export function getBook(create = false) {
+    const owner = bookOwner();
+    if (!owner) return null;
+    const s = S();
+    if (!s.books[owner.key] && create) s.books[owner.key] = { name: owner.name, voices: [], glossary: [] };
+    const b = s.books[owner.key];
+    if (b) { b.voices ??= []; b.glossary ??= []; b.name = owner.name; }
+    return b || null;
+}
+
+/* ---------------- message state ---------------- */
+
+export const jobs = new Map(); // mesId -> AbortController
+
+/** Prism's marker, only if it still belongs to the message's current text. */
+export function prismOf(m) {
+    const p = m?.extra?.prism;
+    return p && p.h === hash(m.mes) ? p : null;
+}
+/** Translated by Prism, and still matching the source. */
+export const isOurs = (m) => !!(m?.extra?.display_text && prismOf(m));
+/** Shows a translation that someone else (another extension) made. Never touched automatically. */
+export const isForeign = (m) => !!(m?.extra?.display_text && !m.extra.prism);
+/** Prism translated an older version of the text. */
+export const isStale = (m) => !!(m?.extra?.prism && !prismOf(m));
+
+export function versionsOf(m) {
+    const p = prismOf(m);
+    if (!p || !m.extra.display_text) return [];
+    return [{ t: m.extra.display_text, n: p.n, label: '현재' },
+        ...(p.alt || []).map((a, i) => ({ t: a.t, n: a.n, label: `이전 ${i + 1}` }))];
+}
+
+/** Translated bodies of the current translation, aligned with segmentize(m.mes). */
+export function currentBodies(m, seg = segmentize(m.mes)) {
+    return (isOurs(m) && extractBodies(seg, m.extra.display_text)) || seg.slots.map(x => x.body);
+}
+
+/**
+ * Store a new translation, keeping the previous one as an older version when asked.
+ * @param {object} m chat message
+ * @param {string} text new display text
+ * @param {{ n?: number, keepPrev?: boolean, partial?: boolean }} opt
+ */
+export function storeTranslation(m, text, { n = 0, keepPrev = false, partial = false } = {}) {
+    const s = S();
+    const old = prismOf(m);
+    const prev = old && m.extra.display_text ? { t: m.extra.display_text, n: old.n } : null;
+    const keep = Math.max(0, (Number(s.keepVersions) || 1) - 1);
+    let alt = keepPrev ? [...(prev ? [prev] : []), ...(old?.alt || [])] : (old?.alt || []);
+    alt = alt.filter((a, i, arr) => a.t !== text && arr.findIndex(b => b.t === a.t) === i).slice(0, keep);
+    m.extra ??= {};
+    m.extra.display_text = text;
+    const p = { h: hash(m.mes), n };
+    if (alt.length) p.alt = alt;
+    if (partial) p.p = 1;
+    m.extra.prism = p;
+}
+
+export function dropTranslation(m) {
+    if (!m?.extra) return;
+    delete m.extra.display_text;
+    delete m.extra.prism;
+}
+
+/* ---------------- request building ---------------- */
+
+function cacheKey(from, to, nuance, body) {
+    const s = S();
+    return hash(`${from}|${to}|${nuance}|${hash(promptFor(s, to))}|${body}`);
+}
+
+export async function rememberBodies(from, to, nuance, sources, bodies) {
+    const s = S();
+    if (!s.cacheOn) return;
+    for (let k = 0; k < sources.length; k++) {
+        if (bodies[k] && bodies[k] !== sources[k]) await cacheSet(cacheKey(from, to, nuance, sources[k]), bodies[k], Number(s.cacheMax) || 3000);
+    }
+}
+
+/** Earlier Prism translations in this chat, sent as reference for a consistent voice. */
+function contextFor(id) {
+    const s = S();
+    if (!s.contextOn || !(Number(s.contextCount) > 0) || !Number.isInteger(id)) return [];
+    const out = [];
+    const chat = ctx().chat;
+    for (let i = id - 1; i >= 0 && out.length < Number(s.contextCount); i--) {
+        const m = chat[i];
+        if (!m || m.is_system || !isOurs(m)) continue;
+        out.unshift({ src: String(m.mes).slice(-1500), dst: String(m.extra.display_text).slice(-1500) });
+    }
+    return out;
+}
+
+/**
+ * The exact messages sent to the model for one batch.
+ * @returns {{role:string, content:string}[]}
+ */
+export function buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies }) {
+    const s = S();
+    const system = buildSystem({
+        settings: s, sourceLang: from, targetLang: to, nuance, book: getBook(), text: source, speaker,
+        context: contextFor(mesId),
+    });
+    const msgs = s.promptMode === 'preset' ? presetMessages(ctx()) : [];
+    msgs.push({ role: 'system', content: system });
+    msgs.push({ role: 'user', content: buildUser(numbered(batchBodies), speaker) });
+    return msgs;
+}
+
+/* ---------------- translation pipeline ---------------- */
+
+/**
+ * Translate the slots of a text. Earlier translations of the same text are never sent, so
+ * every run is independent.
+ * @param {string} source
+ * @param {object} o
+ * @param {number[]} [o.only] slot indices to translate (default: all)
+ * @param {boolean} [o.fresh] ignore the cache (retranslation)
+ * @returns {Promise<{ seg, out: (string|null)[], sent: number, same: number, missing: number }>}
+ */
+export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, fresh = false } = {}) {
+    const s = S();
+    const seg = segmentize(source);
+    const bodies = seg.slots.map(x => x.body);
+    const out = new Array(bodies.length).fill(null);
+    let targets = (only ?? bodies.map((_, k) => k)).filter(k => k >= 0 && k < bodies.length);
+    let same = 0;
+
+    if (s.skipSameLang) {
+        targets = targets.filter(k => {
+            if (isInLanguage(bodies[k], to) === true) { same++; return false; }
+            return true;
+        });
+    }
+    if (s.cacheOn && !fresh) {
+        const left = [];
+        for (const k of targets) {
+            const hit = await cacheGet(cacheKey(from, to, nuance, bodies[k]));
+            if (hit) out[k] = hit; else left.push(k);
+        }
+        targets = left;
+    }
+
+    const groups = batches(targets.map(k => bodies[k])).map(g => g.map(j => targets[j]));
+    let done = 0;
+    onStep?.(0, groups.length);
+    await Promise.all(groups.map(idx => withSlot(async () => {
+        if (signal?.aborted) throw cancelledError();
+        const ask = async (list) => {
+            const sub = list.map(k => bodies[k]);
+            const reply = tidy(await callModel(s, buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies: sub }), { signal, withPreset: s.promptMode === 'preset' }));
+            const map = parseNumbered(reply, sub.length);
+            if (!map.size && sub.length === 1 && reply && !reply.includes('\n')) map.set(1, reply);
+            list.forEach((k, j) => {
+                const v = map.get(j + 1);
+                if (v && !suspicious(bodies[k], v)) out[k] = v;
+            });
+        };
+        await ask(idx);
+        const missing = idx.filter(k => !out[k]);
+        if (missing.length) await ask(missing);
+        onStep?.(++done, groups.length);
+    })));
+
+    const sent = groups.flat();
+    await rememberBodies(from, to, nuance, sent.map(k => bodies[k]), sent.map(k => out[k]));
+    return { seg, out, sent: sent.length, same, missing: sent.filter(k => !out[k]).length };
+}
+
+/**
+ * Translate one chat message, or some of its paragraphs.
+ * @param {number} id
+ * @param {{ redo?: boolean, nuance?: number, quiet?: boolean, only?: number[] }} [opt]
+ * @returns {Promise<boolean>}
+ */
+export async function translateMessage(id, { redo = false, nuance, quiet = false, only } = {}) {
+    id = Number(id);
+    const c = ctx();
+    const s = S();
+    const m = c.chat[id];
+    if (!m || m.is_system || !String(m.mes || '').trim()) return false;
+    if (jobs.has(id)) { jobs.get(id).abort(); return false; }
+
+    const source = m.mes;
+    const used = Number(nuance) || Number(s.nuance) || 3;
+    const ctrl = new AbortController();
+    jobs.set(id, ctrl);
+    hooks.onBusy?.(id);
+    try {
+        const res = await translateSlots(source, {
+            from: s.storyLang, to: s.viewLang, nuance: used, speaker: m.name, mesId: id, signal: ctrl.signal,
+            onStep: (d, t) => hooks.onProgress?.(id, d, t), only, fresh: redo,
+        });
+        if (c.chat[id] !== m || m.mes !== source) return false; // changed meanwhile
+        if (!res.seg.slots.length || res.out.every(x => !x)) {
+            if (!quiet) {
+                if (res.same) toastr.info('이미 보는 언어로 쓰여 있어서 번역하지 않았어요.', 'Prism');
+                else if (!res.seg.slots.length) toastr.info('번역할 문장이 없어요.', 'Prism');
+                else toastr.warning('번역 결과를 받지 못했어요. 다시 시도해 주세요.', 'Prism');
+            }
+            return false;
+        }
+        const base = only && isOurs(m) ? currentBodies(m, res.seg) : res.seg.slots.map(x => x.body);
+        const merged = base.map((b, k) => res.out[k] ?? b);
+        const partial = !!only && (!isOurs(m) || !!prismOf(m)?.p);
+        storeTranslation(m, assemble(res.seg, merged), { n: used, keepPrev: redo || (!!only && isOurs(m)), partial });
+        hooks.onDone?.(id);
+        await c.saveChat();
+        if (res.missing) toastr.warning(`${res.missing}개 문단은 번역 결과가 없어 원문을 그대로 두었어요.`, 'Prism');
+        return true;
+    } catch (e) {
+        if (e?.name === 'AbortError') { if (!quiet) toastr.info('번역을 취소했어요.', 'Prism'); }
+        else { console.error('[Prism]', e); toastr.error(String(e.message || e), 'Prism 번역 실패'); }
+        return false;
+    } finally {
+        jobs.delete(id);
+        hooks.onIdle?.(id);
+    }
+}
+
+/** UI callbacks, filled in by the chat UI module. */
+export const hooks = { onBusy: null, onProgress: null, onDone: null, onIdle: null };
+
+/* ---------------- storage helpers ---------------- */
+
+export function forEachExtra(fn) {
+    for (const m of ctx().chat) {
+        if (m.extra) fn(m.extra);
+        for (const sw of m.swipe_info || []) if (sw?.extra) fn(sw.extra);
+    }
+}
+
+export function storageStats() {
+    let tr = 0, alt = 0, count = 0;
+    forEachExtra(x => {
+        if (x.prism && x.display_text) { tr += x.display_text.length; count++; }
+        for (const a of x.prism?.alt || []) alt += a.t.length;
+    });
+    const kb = (n) => `${(n * 2 / 1024).toFixed(1)}KB`;
+    return { count, text: kb(tr), alt: kb(alt) };
+}

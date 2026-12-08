@@ -1,0 +1,611 @@
+// Settings drawer, the voice & glossary manager and the prompt preview.
+
+import { LANGS, LANG_LABEL, NUANCE, DEFAULT_PROMPT, LANG_DEFAULTS, buildScanSystem } from '../lib/prompt.js';
+import { segmentize, parseJsonObject, tidy } from '../lib/segment.js';
+import { isInLanguage } from '../lib/lang.js';
+import { callModel, listProfiles } from '../lib/api.js';
+import { cacheCount, cacheClear } from '../lib/cache.js';
+import { ctx, S, save, esc, bookOwner, getBook, buildMessages, forEachExtra, storageStats } from './core.js';
+import { refreshButtons, decorateAll, rerender, translateChat } from './chat.js';
+
+const langLabel = (l) => (l === 'Auto' ? '자동 감지' : LANG_LABEL[l] || l);
+const langOptions = (withAuto) => (withAuto ? ['Auto', ...LANGS] : LANGS).map(l => `<option value="${esc(l)}">${esc(langLabel(l))}</option>`).join('');
+const ROUTE = { main: '지금 연결된 API', profile: '연결 프로필', proxy: '직접 입력' };
+
+const tog = (key, title, sub = '') => `
+    <label class="pz-tog"><span class="pz-tog-text">${title}${sub ? `<small>${sub}</small>` : ''}</span>
+    <input type="checkbox" data-k="${key}"><i class="pz-tog-ui" aria-hidden="true"></i></label>`;
+const seg = (key, name, items) => `<div class="pz-seg">${items.map(([v, label, icon]) => `
+    <label><input type="radio" name="${name}" value="${v}" data-k="${key}"><span>${icon ? `<i class="fa-solid ${icon}"></i>` : ''}${label}</span></label>`).join('')}</div>`;
+const card = (id, icon, title, body, open = false) => `
+    <details class="pz-card" data-card="${id}" ${open ? 'open' : ''}>
+      <summary><i class="fa-solid ${icon} pz-card-icon"></i><span class="pz-card-title"><b>${title}</b><small data-sum="${id}"></small></span><i class="fa-solid fa-chevron-down pz-card-chev"></i></summary>
+      <div class="pz-card-body">${body}</div>
+    </details>`;
+
+function html() {
+    return `
+<div id="pz_settings" class="pz">
+  <div class="inline-drawer">
+    <div class="inline-drawer-toggle inline-drawer-header">
+      <b class="pz-brand"><span class="pz-prism"></span>Prism 번역기</b>
+      <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+    </div>
+    <div class="inline-drawer-content">
+      <div class="pz-hero">
+        ${tog('enabled', '<b>Prism 사용</b>', '')}
+        <div class="pz-hero-line" id="pz_hero_line"></div>
+      </div>
+
+      ${card('lang', 'fa-earth-asia', '언어 · 자동 번역', `
+        <div class="pz-langs">
+          <label class="pz-field"><span>이야기 언어</span><select class="text_pole" data-k="storyLang">${langOptions(true)}</select></label>
+          <button class="pz-swap" id="pz_swap" title="서로 바꾸기"><i class="fa-solid fa-arrow-right-arrow-left"></i></button>
+          <label class="pz-field"><span>보는 언어</span><select class="text_pole" data-k="viewLang">${langOptions(false)}</select></label>
+        </div>
+        ${tog('autoTranslate', 'AI 응답 자동 번역')}
+        ${tog('autoGreeting', '첫 인사말(그리팅)도 자동 번역', '끄면 그리팅은 번역 버튼을 눌렀을 때만 번역해요')}
+        ${tog('translateUser', '내 메시지도 번역')}
+        ${tog('skipSameLang', '이미 보는 언어인 문장은 건너뛰기', '줄마다 확인해서 이미 보는 언어인 줄은 그대로 둬요')}
+        ${tog('retranslateOnEdit', '원문이 바뀌면 다시 번역', '메시지 수정·이어쓰기 뒤에만. 바뀌지 않은 줄은 캐시로 처리돼요')}
+        <div class="pz-note">이미 번역된 메시지(다른 확장이 번역한 것 포함)는 자동으로 다시 번역하지 않아요.</div>
+        <button class="menu_button pz-wide" id="pz_chat_all"><i class="fa-solid fa-list-check"></i> 화면의 번역 안 된 메시지 모두 번역</button>
+      `, true)}
+
+      ${card('style', 'fa-sliders', '번역 스타일', `
+        <div class="pz-sub">번역 결</div>
+        <div class="pz-dial" id="pz_dial">${[1, 2, 3, 4, 5].map(n => `<button data-n="${n}">${NUANCE[n].label}</button>`).join('')}</div>
+        ${tog('contextOn', '앞 번역 참고하기', '앞 메시지들의 원문·번역을 함께 보내 말투·호칭을 일관되게 유지해요')}
+        <label class="pz-field pz-inline-field"><span>참고할 메시지 수</span><input class="text_pole" type="number" min="1" max="10" data-k="contextCount" data-type="number"></label>
+        <label class="pz-field"><span>번역하지 않을 단어 <small>(쉼표나 줄바꿈으로 구분)</small></span>
+          <textarea class="text_pole" rows="2" data-k="keepWords" placeholder="예: Orion, Lumen, ♡"></textarea></label>
+        <label class="pz-field"><span>항상 지킬 요청</span>
+          <textarea class="text_pole" rows="2" data-k="readerNotes" placeholder="예: 대사는 반말 유지, 효과음은 한국식으로"></textarea></label>
+      `)}
+
+      ${card('read', 'fa-hand-pointer', '읽기 · 문단 탭', `
+        ${tog('tapOriginal', '번역된 문단을 누르면 원문 보기')}
+        <div class="pz-sub">원문 보는 방식</div>
+        ${seg('origMode', 'pz_orig', [['below', '아래에 펼치기', 'fa-arrow-down-short-wide'], ['bubble', '말풍선', 'fa-comment'], ['replace', '그 문단만 바꾸기', 'fa-right-left']])}
+        ${tog('paraActions', '원문 아래에 “이 문단 재번역 · 고치기” 버튼')}
+        ${tog('paraTapTranslate', '번역 안 된 문단을 누르면 “이 문단만 번역” 버튼', '짧게 누를 때만 떠요. 길게 눌러 선택·드래그할 때는 반응하지 않아요')}
+      `)}
+
+      ${card('buttons', 'fa-ellipsis', '메시지 버튼', `
+        <div class="pz-sub">버튼 위치</div>
+        ${seg('btnPlace', 'pz_place', [['menu', '… 메뉴 안', 'fa-ellipsis'], ['bar', '바로 보이게', 'fa-eye']])}
+        <div class="pz-sub">보일 버튼</div>
+        <div class="pz-chips">
+          <label><input type="checkbox" data-k="btns.tr"><span><i class="fa-solid fa-language"></i> 번역 / 원문</span></label>
+          <label><input type="checkbox" data-k="btns.redo"><span><i class="fa-solid fa-repeat"></i> 재번역</span></label>
+          <label><input type="checkbox" data-k="btns.versions"><span><i class="fa-solid fa-layer-group"></i> 번역본 모아보기</span></label>
+          <label><input type="checkbox" data-k="btns.edit"><span><i class="fa-solid fa-pen-nib"></i> 손수정</span></label>
+        </div>
+        ${tog('inputButton', '입력창 번역 버튼', '내 문장을 이야기 언어로. 한 번 더 누르면 되돌려요')}
+      `)}
+
+      ${card('model', 'fa-microchip', '모델 연결', `
+        ${seg('apiMode', 'pz_api', [['main', ROUTE.main], ['profile', ROUTE.profile], ['proxy', ROUTE.proxy]])}
+        <div data-show="profile">
+          <label class="pz-field"><span>연결 프로필 <small>(Connection Manager에 저장한 API·모델)</small></span>
+            <div class="pz-row-inline"><select class="text_pole" id="pz_profile" data-k="profileId"></select>
+            <button class="menu_button pz-icon" id="pz_profile_reload" title="목록 새로고침"><i class="fa-solid fa-arrows-rotate"></i></button></div></label>
+          <label class="pz-field"><span>온도 <small>(비우면 프로필 기본값)</small></span><input class="text_pole" type="number" step="0.1" min="0" max="2" data-k="profileTemperature"></label>
+        </div>
+        <div data-show="proxy">
+          <label class="pz-field"><span>API 형식</span><select class="text_pole" data-k="proxy.provider">
+            <option value="openai">OpenAI 호환</option><option value="claude">Claude</option><option value="makersuite">Gemini (AI Studio)</option></select></label>
+          <label class="pz-field"><span>주소</span><input class="text_pole" data-k="proxy.url" placeholder="https://example.com/v1"></label>
+          <label class="pz-field"><span>키 / 비밀번호</span><input class="text_pole" type="password" data-k="proxy.key" autocomplete="off"></label>
+          <label class="pz-field"><span>모델명</span><input class="text_pole" data-k="proxy.model"></label>
+          <label class="pz-field"><span>온도</span><input class="text_pole" type="number" step="0.1" min="0" max="2" data-k="proxy.temperature" data-type="number"></label>
+          <div class="pz-note warn">키는 SillyTavern 설정 파일에 그대로 저장돼요. 가능하면 연결 프로필을 쓰세요.</div>
+        </div>
+        <div class="pz-grid2">
+          <label class="pz-field"><span>최대 응답 토큰</span><input class="text_pole" type="number" min="256" step="256" data-k="maxTokens" data-type="number"></label>
+          <label class="pz-field"><span>동시 요청</span><input class="text_pole" type="number" min="1" max="6" data-k="concurrency" data-type="number"></label>
+        </div>
+        <button class="menu_button pz-wide" id="pz_test"><i class="fa-solid fa-plug"></i> 연결 테스트</button>
+      `)}
+
+      ${card('prompt', 'fa-scroll', '프롬프트', `
+        <div class="pz-sub">보내는 내용</div>
+        ${seg('promptMode', 'pz_pm', [['translator', '번역 프롬프트만'], ['preset', '내 프리셋도 함께']])}
+        <div class="pz-note" id="pz_pm_note"></div>
+        <div class="pz-sub">언어별 프롬프트</div>
+        <div class="pz-row-inline"><select class="text_pole" id="pz_prompt_lang">${langOptions(false)}</select><span class="pz-badge" id="pz_prompt_badge"></span></div>
+        <textarea class="text_pole pz-prompt" id="pz_prompt_text" rows="11"></textarea>
+        <div class="pz-note">번역할 대상 언어마다 따로 저장돼요. 매크로: <code>{{source_lang}}</code> <code>{{target_lang}}</code> <code>{{nuance}}</code> <code>{{speaker}}</code>. 출력 형식 규칙은 자동으로 덧붙어요.</div>
+        <div class="pz-btnrow">
+          <button class="menu_button" id="pz_prompt_reset"><i class="fa-solid fa-rotate-left"></i> 기본값</button>
+          <button class="menu_button" id="pz_preview"><i class="fa-solid fa-eye"></i> 실제 전송 내용 미리보기</button>
+        </div>
+      `)}
+
+      ${card('book', 'fa-book-open', '말투 · 용어집', `
+        <div class="pz-owner" id="pz_owner"></div>
+        ${tog('useBook', '번역할 때 말투·용어 사용')}
+        <div class="pz-btnrow">
+          <button class="menu_button" id="pz_book_open"><i class="fa-solid fa-table-list"></i> 관리 · 수집</button>
+          <button class="menu_button" id="pz_export"><i class="fa-solid fa-file-export"></i> 내보내기</button>
+          <button class="menu_button" id="pz_import"><i class="fa-solid fa-file-import"></i> 가져오기</button>
+          <input type="file" id="pz_import_file" accept=".json,application/json" hidden>
+        </div>
+      `)}
+
+      ${card('store', 'fa-database', '저장 · 캐시', `
+        <label class="pz-field pz-inline-field"><span>보관할 번역본 수 <small>(현재 포함)</small></span><input class="text_pole" type="number" min="1" max="5" data-k="keepVersions" data-type="number"></label>
+        ${tog('clearAltOnMerge', '골라 합친 뒤 이전 번역본 지우기')}
+        <div class="pz-stat" id="pz_stats"></div>
+        <div class="pz-btnrow">
+          <button class="menu_button" id="pz_clean"><i class="fa-solid fa-broom"></i> 이전 번역본 정리</button>
+          <button class="menu_button" id="pz_remove"><i class="fa-solid fa-trash"></i> 이 채팅의 Prism 번역 지우기</button>
+        </div>
+        ${tog('cacheOn', '줄 단위 번역 캐시', '같은 문장은 다시 요청하지 않아요. 브라우저에만 저장돼요')}
+        <label class="pz-field pz-inline-field"><span>캐시 최대 줄 수</span><input class="text_pole" type="number" min="100" step="100" data-k="cacheMax" data-type="number"></label>
+        <div class="pz-btnrow"><button class="menu_button" id="pz_cache_clear"><i class="fa-solid fa-eraser"></i> 캐시 비우기 <span id="pz_cache_n"></span></button></div>
+        <div class="pz-note">번역문은 SillyTavern 기본 칸(display_text)에 저장돼서, Prism을 지워도 채팅에 그대로 남아요.</div>
+      `)}
+    </div>
+  </div>
+</div>`;
+}
+
+/* ---------------- binding ---------------- */
+
+const getPath = (o, p) => p.split('.').reduce((a, k) => a?.[k], o);
+function setPath(o, p, v) {
+    const ks = p.split('.');
+    const last = ks.pop();
+    ks.reduce((a, k) => (a[k] ??= {}), o)[last] = v;
+}
+
+function syncForm() {
+    const s = S();
+    $('#pz_settings [data-k]').each(function () {
+        const v = getPath(s, this.dataset.k);
+        if (this.type === 'checkbox') this.checked = v !== false && !!v;
+        else if (this.type === 'radio') this.checked = this.value === v;
+        else $(this).val(v ?? '');
+    });
+    derived();
+}
+
+function derived() {
+    const s = S();
+    $('#pz_dial button').each(function () { $(this).toggleClass('on', Number(this.dataset.n) === Number(s.nuance)); });
+    $('#pz_settings [data-show]').each(function () { $(this).toggle(this.dataset.show === s.apiMode); });
+    $('#pz_input_btn').toggle(!!(s.enabled && s.inputButton));
+    $('body').toggleClass('pz-off', !s.enabled);
+    $('#pz_settings').toggleClass('pz-disabled', !s.enabled);
+    $('#pz_settings [data-k="contextCount"]').closest('.pz-field').toggle(!!s.contextOn);
+    $('#pz_pm_note').text(s.promptMode === 'preset'
+        ? '채팅 완성(Chat Completion) 프리셋에서 켜 둔 프롬프트(메인·탈옥·커스텀 등)를 번역 프롬프트 앞에 붙여요. 채팅 기록·캐릭터 카드는 보내지 않아요.'
+        : '번역 프롬프트만 보내요. 내 프리셋·캐릭터 카드·채팅 기록은 들어가지 않아요.');
+    const story = langLabel(s.storyLang), view = langLabel(s.viewLang);
+    $('#pz_hero_line').html(`<span>${esc(story)} <i class="fa-solid fa-arrow-right"></i> ${esc(view)}</span><span>${esc(NUANCE[s.nuance]?.label || '')}</span><span>${esc(ROUTE[s.apiMode])}</span>`);
+    const sum = {
+        lang: `${story} → ${view} · ${s.autoTranslate ? '자동' : '수동'}`,
+        style: `${NUANCE[s.nuance]?.label || ''}${s.contextOn ? ` · 앞 ${s.contextCount}개 참고` : ''}`,
+        read: s.tapOriginal ? { below: '아래에 펼치기', bubble: '말풍선', replace: '문단 바꾸기' }[s.origMode] : '문단 탭 꺼짐',
+        buttons: s.btnPlace === 'bar' ? '바로 보이게' : '… 메뉴 안',
+        model: ROUTE[s.apiMode],
+        prompt: s.promptMode === 'preset' ? '프리셋 포함' : '번역 프롬프트만',
+        book: (() => { const b = getBook(); return b ? `말투 ${b.voices.length} · 용어 ${b.glossary.length}` : '캐릭터 채팅에서 사용'; })(),
+        store: `번역본 ${s.keepVersions}개 보관${s.cacheOn ? ' · 캐시 켬' : ''}`,
+    };
+    for (const [k, v] of Object.entries(sum)) $(`#pz_settings [data-sum="${k}"]`).text(v);
+}
+
+function fillProfiles() {
+    const s = S();
+    const list = listProfiles();
+    const sel = $('#pz_profile');
+    sel.html('<option value="">— 프로필 선택 —</option>' + list.map(p => `<option value="${esc(p.id)}">${esc(p.name)}${p.model ? ` · ${esc(p.model)}` : ''}</option>`).join('')
+        + (list.length ? '' : '<option disabled>저장된 프로필이 없어요</option>'));
+    sel.val(s.profileId || '');
+}
+
+function loadPrompt() {
+    const s = S();
+    const lang = $('#pz_prompt_lang').val();
+    const custom = s.langPrompts[lang];
+    const has = typeof custom === 'string' && !!custom.trim();
+    $('#pz_prompt_text').val(has ? custom : (LANG_DEFAULTS[lang] ?? DEFAULT_PROMPT));
+    $('#pz_prompt_badge').text(has ? '직접 쓴 프롬프트' : (LANG_DEFAULTS[lang] ? '언어 전용 기본값' : '공통 기본값')).toggleClass('on', has);
+}
+
+async function refreshStore() {
+    const st = storageStats();
+    $('#pz_stats').html(`이 채팅: 번역 <b>${st.count}</b>개 · 약 ${st.text} / 이전 번역본 약 ${st.alt}`);
+    $('#pz_cache_n').text(`(${await cacheCount().catch(() => 0)}줄)`);
+}
+
+export function refreshPanel() {
+    const owner = bookOwner();
+    const b = getBook();
+    $('#pz_owner').html(owner
+        ? `<b>${esc(owner.name)}</b> <small>말투 ${b?.voices.length || 0} · 용어 ${b?.glossary.length || 0} — 이 캐릭터의 모든 채팅에서 함께 써요</small>`
+        : '<small>캐릭터 채팅을 열면 관리할 수 있어요.</small>');
+    derived();
+    refreshStore();
+}
+
+export function mountSettings() {
+    $('#extensions_settings2').append(html());
+    $('#pz_prompt_lang').val(S().viewLang);
+    syncForm();
+    loadPrompt();
+    fillProfiles();
+    refreshPanel();
+    const root = $('#pz_settings');
+
+    root.on('input change', '[data-k]', function () {
+        const s = S();
+        let v;
+        if (this.type === 'checkbox') v = this.checked;
+        else if (this.type === 'radio') { if (!this.checked) return; v = this.value; }
+        else if (this.dataset.type === 'number') { v = Number(this.value); if (!Number.isFinite(v)) return; }
+        else v = this.value;
+        setPath(s, this.dataset.k, v);
+        save();
+        derived();
+        const k = this.dataset.k;
+        if (k === 'viewLang') { $('#pz_prompt_lang').val(v); loadPrompt(); }
+        if (k === 'enabled' || k === 'btnPlace' || k.startsWith('btns.')) refreshButtons();
+        if (k === 'enabled') decorateAll();
+    });
+    $('#pz_dial').on('click', 'button', function () { S().nuance = Number(this.dataset.n); save(); derived(); });
+    $('#pz_swap').on('click', () => {
+        const s = S();
+        if (s.storyLang === 'Auto') { toastr.info('이야기 언어가 “자동 감지”면 바꿀 수 없어요.', 'Prism'); return; }
+        [s.storyLang, s.viewLang] = [s.viewLang, s.storyLang];
+        save(); syncForm(); $('#pz_prompt_lang').val(s.viewLang); loadPrompt();
+    });
+    root.on('toggle', 'details.pz-card', function () {
+        if (this.open && this.dataset.card === 'model') fillProfiles();
+        if (this.open && this.dataset.card === 'store') refreshStore();
+    });
+    // <details> toggle does not bubble in every browser
+    root.find('details.pz-card').each(function () {
+        this.addEventListener('toggle', () => {
+            if (this.open && this.dataset.card === 'model') fillProfiles();
+            if (this.open && this.dataset.card === 'store') refreshStore();
+        });
+    });
+
+    $('#pz_chat_all').on('click', translateChat);
+    $('#pz_profile_reload').on('click', fillProfiles);
+    $('#pz_test').on('click', async function () {
+        const btn = $(this).prop('disabled', true);
+        try {
+            const out = await callModel(S(), [{ role: 'system', content: 'Reply with exactly: OK' }, { role: 'user', content: 'Say OK.' }], { maxTokens: 50 });
+            toastr.success(`응답: ${tidy(out).slice(0, 60)}`, '연결 성공');
+        } catch (e) { toastr.error(String(e.message || e), '연결 실패'); } finally { btn.prop('disabled', false); }
+    });
+
+    $('#pz_prompt_lang').on('change', loadPrompt);
+    $('#pz_prompt_text').on('input', function () {
+        const lang = $('#pz_prompt_lang').val();
+        const base = LANG_DEFAULTS[lang] ?? DEFAULT_PROMPT;
+        if (!this.value.trim() || this.value === base) delete S().langPrompts[lang]; else S().langPrompts[lang] = this.value;
+        save();
+        const has = !!S().langPrompts[lang];
+        $('#pz_prompt_badge').text(has ? '직접 쓴 프롬프트' : (LANG_DEFAULTS[lang] ? '언어 전용 기본값' : '공통 기본값')).toggleClass('on', has);
+    });
+    $('#pz_prompt_reset').on('click', () => { delete S().langPrompts[$('#pz_prompt_lang').val()]; save(); loadPrompt(); });
+    $('#pz_preview').on('click', openPreview);
+
+    $('#pz_book_open').on('click', openBook);
+    $('#pz_export').on('click', exportBook);
+    $('#pz_import').on('click', () => $('#pz_import_file').trigger('click'));
+    $('#pz_import_file').on('change', function () { importBook(this.files?.[0]); this.value = ''; });
+
+    $('#pz_clean').on('click', async () => {
+        forEachExtra(x => { if (x.prism?.alt) delete x.prism.alt; });
+        await ctx().saveChat(); decorateAll(); refreshStore();
+        toastr.success('이전 번역본을 정리했어요.', 'Prism');
+    });
+    $('#pz_remove').on('click', async () => {
+        if (!await ctx().Popup.show.confirm('이 채팅의 Prism 번역을 지울까요?', '원문은 그대로예요. 다른 확장이 만든 번역은 건드리지 않아요.')) return;
+        forEachExtra(x => { if (x.prism) { delete x.display_text; delete x.prism; } });
+        await ctx().saveChat();
+        ctx().chat.forEach((_, i) => { if ($(`#chat .mes[mesid="${i}"]`).length) rerender(i); });
+        refreshStore();
+    });
+    $('#pz_cache_clear').on('click', async () => { await cacheClear(); refreshStore(); toastr.success('캐시를 비웠어요.', 'Prism'); });
+}
+
+/* ---------------- prompt preview ---------------- */
+
+async function openPreview() {
+    const c = ctx();
+    const s = S();
+    const last = [...c.chat.keys()].reverse().find(i => !c.chat[i].is_system && !c.chat[i].is_user) ?? c.chat.length - 1;
+    const root = document.createElement('div');
+    root.className = 'pz-pop pz-preview';
+    const render = (id) => {
+        const m = c.chat[id];
+        if (!m) { root.querySelector('.pz-rows').innerHTML = '<div class="pz-empty">메시지가 없어요.</div>'; return; }
+        const sg = segmentize(m.mes);
+        const bodies = sg.slots.map(x => x.body).filter(b => !(s.skipSameLang && isInLanguage(b, s.viewLang) === true));
+        if (!bodies.length) { root.querySelector('.pz-rows').innerHTML = '<div class="pz-empty">보낼 문장이 없어요 (이미 보는 언어이거나 빈 메시지).</div>'; return; }
+        const msgs = buildMessages({ source: m.mes, from: s.storyLang, to: s.viewLang, nuance: s.nuance, speaker: m.name, mesId: id, batchBodies: bodies });
+        const total = msgs.reduce((a, x) => a + x.content.length, 0);
+        root.querySelector('.pz-rows').innerHTML = `<div class="pz-note">메시지 #${id} 기준 · ${msgs.length}개 블록 · 약 ${total.toLocaleString()}자. 캐시에 있는 줄은 실제로는 빠져요.</div>`
+            + msgs.map(x => `<div class="pz-msg"><div class="pz-msg-role pz-role-${esc(x.role)}">${esc(x.role)}</div><pre>${esc(x.content)}</pre></div>`).join('');
+    };
+    root.innerHTML = `
+        <div class="pz-pop-head"><i class="fa-solid fa-eye"></i><div><b>전송 내용 미리보기</b><small>지금 설정으로 이 메시지를 번역할 때 모델에 가는 내용이에요</small></div></div>
+        <label class="pz-row-inline"><span>메시지 번호</span><input class="text_pole pz-mid" type="number" min="0" value="${last}"></label>
+        <div class="pz-rows"></div>`;
+    root.querySelector('.pz-mid').addEventListener('input', (e) => render(Number(e.target.value)));
+    render(last);
+    await new c.Popup(root, c.POPUP_TYPE.TEXT, '', { okButton: '닫기', wide: true, large: true, allowVerticalScrolling: true, leftAlign: true }).show();
+}
+
+/* ---------------- voice & glossary manager ---------------- */
+
+function knownBooks() {
+    const c = ctx();
+    const names = typeof c.getWorldInfoNames === 'function' ? c.getWorldInfoNames() : [];
+    const charBook = c.characters?.[c.characterId]?.data?.extensions?.world;
+    const chatBook = c.chatMetadata?.world_info;
+    return names.map(n => ({ name: n, tag: n === charBook ? '캐릭터' : n === chatBook ? '채팅' : '' }))
+        .sort((a, b) => (b.tag ? 1 : 0) - (a.tag ? 1 : 0));
+}
+
+async function worldEntries(name) {
+    const data = await ctx().loadWorldInfo?.(name);
+    return Object.values(data?.entries || {})
+        .filter(e => !e.disable && String(e.content || '').trim())
+        .map(e => ({ uid: String(e.uid), title: e.comment || (e.key || []).join(', ') || `#${e.uid}`, content: e.content }));
+}
+
+async function scanMaterial() {
+    const c = ctx();
+    const s = S();
+    const sc = s.scan;
+    const sub = (t) => { try { return c.substituteParams(String(t || '')); } catch { return String(t || ''); } };
+    const parts = [];
+    if (sc.card) {
+        let chars = [];
+        if (c.groupId) {
+            const g = c.groups?.find(x => x.id === c.groupId);
+            chars = (g?.members || []).map(a => c.characters.find(ch => ch.avatar === a)).filter(Boolean);
+        } else if (c.characters?.[c.characterId]) chars = [c.characters[c.characterId]];
+        for (const ch of chars) {
+            const body = [ch.description, ch.personality, ch.scenario, ch.first_mes, ch.mes_example].map(sub).filter(x => x.trim()).join('\n\n');
+            if (body) parts.push(`### Character card: ${ch.name}\n${body.slice(0, 10000)}`);
+        }
+    }
+    if (sc.world) {
+        for (const name of sc.worldBooks || []) {
+            let entries = await worldEntries(name);
+            if (sc.worldMode === 'pick') {
+                const picked = new Set(sc.worldPicked?.[name] || []);
+                entries = entries.filter(e => picked.has(e.uid));
+            }
+            if (entries.length) parts.push(`### World info: ${name}\n` + entries.map(e => `[${e.title}]\n${sub(e.content)}`).join('\n\n'));
+        }
+    }
+    if (sc.chat && Number(sc.chatCount) > 0) {
+        const recent = c.chat.filter(m => !m.is_system && m.mes).slice(-Number(sc.chatCount)).map(m => `${m.name}: ${m.mes}`).join('\n\n');
+        if (recent) parts.push(`### Recent story\n${recent.slice(-15000)}`);
+    }
+    return parts.join('\n\n').slice(0, 45000);
+}
+
+function mergeBook(book, data, overwrite) {
+    let added = 0, updated = 0;
+    const t = (x) => String(x ?? '').trim();
+    for (const v of data.voices || []) {
+        const name = t(v.name);
+        if (!name) continue;
+        const hit = book.voices.find(x => x.name.trim().toLowerCase() === name.toLowerCase());
+        if (!hit) { book.voices.push({ name, style: t(v.style), words: t(v.words) }); added++; }
+        else if (overwrite) { hit.style = t(v.style) || hit.style; hit.words = t(v.words) || hit.words; updated++; }
+    }
+    for (const g of data.glossary || []) {
+        const src = t(g.src), dst = t(g.dst);
+        if (!src || !dst) continue;
+        const hit = book.glossary.find(x => x.src.trim() === src);
+        if (!hit) { book.glossary.push({ src, dst }); added++; }
+        else if (overwrite && hit.dst !== dst) { hit.dst = dst; updated++; }
+    }
+    return { added, updated };
+}
+
+async function runScan() {
+    const s = S();
+    if (!bookOwner()) { toastr.info('캐릭터 채팅에서 쓸 수 있어요.', 'Prism'); return false; }
+    if (!s.scan.chat && !s.scan.card && !s.scan.world) { toastr.info('수집할 출처를 하나 이상 골라 주세요.', 'Prism'); return false; }
+    const material = await scanMaterial();
+    if (!material.trim()) { toastr.info('고른 출처에 읽을 내용이 없어요.', 'Prism'); return false; }
+    try {
+        const reply = await callModel(s, [{ role: 'system', content: buildScanSystem(s.viewLang) }, { role: 'user', content: material }], { maxTokens: Math.max(3000, Number(s.maxTokens) || 0) });
+        const { added } = mergeBook(getBook(true), parseJsonObject(reply), false);
+        save();
+        toastr.success(`새 항목 ${added}개를 모았어요.`, 'Prism');
+        return true;
+    } catch (e) {
+        toastr.error(String(e.message || e), '수집 실패');
+        return false;
+    }
+}
+
+async function openBook() {
+    const c = ctx();
+    const owner = bookOwner();
+    if (!owner) { toastr.info('캐릭터 채팅을 열면 관리할 수 있어요.', 'Prism'); return; }
+    const s = S();
+    const sc = s.scan;
+    if (!sc.worldBooks?.length) sc.worldBooks = knownBooks().filter(b => b.tag).map(b => b.name);
+    const view = { tab: 'voices', filter: '', entries: {}, busy: false };
+    const root = document.createElement('div');
+    root.className = 'pz-pop pz-book';
+
+    const render = async () => {
+        const b = getBook(true);
+        let body = '';
+        if (view.tab === 'voices') {
+            body = `<button class="menu_button pz-wide" data-add="voice"><i class="fa-solid fa-plus"></i> 말투 추가</button>`
+                + (b.voices.length ? b.voices.map((v, i) => `
+                <div class="pz-vcard" data-i="${i}">
+                  <div class="pz-row-inline"><input class="text_pole" data-v="name" placeholder="이름" value="${esc(v.name)}">
+                  <button class="menu_button pz-icon" data-del="voice" data-i="${i}" title="삭제"><i class="fa-solid fa-trash-can"></i></button></div>
+                  <textarea class="text_pole" rows="2" data-v="style" placeholder="말투 (반말/존댓말, 어미, 1인칭 등)">${esc(v.style)}</textarea>
+                  <input class="text_pole" data-v="words" placeholder="자주 쓰는 말" value="${esc(v.words || '')}">
+                </div>`).join('') : '<div class="pz-empty">아직 없어요.</div>');
+        } else if (view.tab === 'terms') {
+            const f = view.filter.toLowerCase();
+            const list = b.glossary.map((g, i) => ({ g, i })).filter(({ g }) => !f || g.src.toLowerCase().includes(f) || g.dst.toLowerCase().includes(f));
+            body = `<div class="pz-row-inline"><input class="text_pole pz-filter" placeholder="검색" value="${esc(view.filter)}">
+                <button class="menu_button" data-add="term"><i class="fa-solid fa-plus"></i> 추가</button></div>`
+                + (list.length ? list.map(({ g, i }) => `
+                <div class="pz-term" data-i="${i}">
+                  <input class="text_pole" data-g="src" placeholder="원문" value="${esc(g.src)}">
+                  <i class="fa-solid fa-arrow-right pz-arrow"></i>
+                  <input class="text_pole" data-g="dst" placeholder="번역" value="${esc(g.dst)}">
+                  <button class="menu_button pz-icon" data-del="term" data-i="${i}" title="삭제"><i class="fa-solid fa-trash-can"></i></button>
+                </div>`).join('') : `<div class="pz-empty">${f ? '검색 결과가 없어요.' : '아직 없어요.'}</div>`);
+        } else {
+            const books = knownBooks();
+            const entryList = async (name) => {
+                view.entries[name] ??= await worldEntries(name).catch(() => []);
+                const picked = new Set(sc.worldPicked?.[name] || []);
+                return view.entries[name].length ? view.entries[name].map(e => `
+                    <label class="pz-entry"><input type="checkbox" data-entry="${esc(e.uid)}" data-book="${esc(name)}" ${picked.has(e.uid) ? 'checked' : ''}>
+                    <span><b>${esc(e.title)}</b><small>${esc(String(e.content).slice(0, 90))}</small></span></label>`).join('') : '<div class="pz-empty">켜진 항목이 없어요.</div>';
+            };
+            let worldHtml = '';
+            if (sc.world) {
+                worldHtml = `<div class="pz-sub">읽을 월드인포</div>`
+                    + (books.length ? `<div class="pz-books">${books.map(bk => `<label><input type="checkbox" data-wbook="${esc(bk.name)}" ${sc.worldBooks.includes(bk.name) ? 'checked' : ''}><span>${esc(bk.name)}${bk.tag ? `<em>${bk.tag}</em>` : ''}</span></label>`).join('')}</div>` : '<div class="pz-empty">월드인포가 없어요.</div>')
+                    + `<div class="pz-seg pz-seg-sm"><label><input type="radio" name="pz_wmode" value="all" ${sc.worldMode !== 'pick' ? 'checked' : ''}><span>항목 전체</span></label><label><input type="radio" name="pz_wmode" value="pick" ${sc.worldMode === 'pick' ? 'checked' : ''}><span>고른 항목만</span></label></div>`;
+                if (sc.worldMode === 'pick') {
+                    for (const name of sc.worldBooks) worldHtml += `<div class="pz-sub">${esc(name)}</div><div class="pz-entries">${await entryList(name)}</div>`;
+                }
+            }
+            body = `
+                <div class="pz-note">고른 출처를 읽고 캐릭터 말투와 고유명사를 모아요. 이미 있는 항목은 바꾸지 않고 새 항목만 더해요.</div>
+                <label class="pz-tog"><span class="pz-tog-text">최근 대화<small>기본 출처</small></span><input type="checkbox" data-scan="chat" ${sc.chat ? 'checked' : ''}><i class="pz-tog-ui"></i></label>
+                <label class="pz-field pz-inline-field"><span>읽을 메시지 수</span><input class="text_pole" type="number" min="1" max="200" data-scan-n value="${Number(sc.chatCount) || 20}"></label>
+                <label class="pz-tog"><span class="pz-tog-text">캐릭터 설명<small>설명·성격·시나리오·첫 메시지·예시 대화</small></span><input type="checkbox" data-scan="card" ${sc.card ? 'checked' : ''}><i class="pz-tog-ui"></i></label>
+                <label class="pz-tog"><span class="pz-tog-text">월드인포</span><input type="checkbox" data-scan="world" ${sc.world ? 'checked' : ''}><i class="pz-tog-ui"></i></label>
+                ${worldHtml}
+                <button class="menu_button pz-wide pz-go" ${view.busy ? 'disabled' : ''}><i class="fa-solid ${view.busy ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}"></i> 이 설정으로 수집</button>`;
+        }
+        root.innerHTML = `
+            <div class="pz-pop-head"><i class="fa-solid fa-book-open"></i><div><b>${esc(owner.name)} · 말투와 용어</b><small>이 캐릭터의 모든 채팅에서 함께 쓰여요</small></div></div>
+            <div class="pz-seg pz-tabs3">
+              <label><input type="radio" name="pz_btab" value="voices" ${view.tab === 'voices' ? 'checked' : ''}><span>말투 ${b.voices.length}</span></label>
+              <label><input type="radio" name="pz_btab" value="terms" ${view.tab === 'terms' ? 'checked' : ''}><span>용어 ${b.glossary.length}</span></label>
+              <label><input type="radio" name="pz_btab" value="scan" ${view.tab === 'scan' ? 'checked' : ''}><span><i class="fa-solid fa-wand-magic-sparkles"></i> 수집</span></label>
+            </div>
+            <div class="pz-book-body">${body}</div>`;
+    };
+
+    root.addEventListener('change', async (ev) => {
+        const t = ev.target;
+        if (t.name === 'pz_btab') { view.tab = t.value; await render(); return; }
+        if (t.dataset.scan) { sc[t.dataset.scan] = t.checked; save(); await render(); return; }
+        if (t.dataset.wbook) {
+            const set = new Set(sc.worldBooks); if (t.checked) set.add(t.dataset.wbook); else set.delete(t.dataset.wbook);
+            sc.worldBooks = [...set]; save(); await render(); return;
+        }
+        if (t.name === 'pz_wmode') { sc.worldMode = t.value; save(); await render(); return; }
+        if (t.dataset.entry) {
+            const list = new Set(sc.worldPicked[t.dataset.book] || []);
+            if (t.checked) list.add(t.dataset.entry); else list.delete(t.dataset.entry);
+            sc.worldPicked[t.dataset.book] = [...list]; save();
+        }
+    });
+    root.addEventListener('input', (ev) => {
+        const t = ev.target;
+        const b = getBook(true);
+        if (t.matches('.pz-filter')) {
+            view.filter = t.value;
+            render().then(() => { const f = root.querySelector('.pz-filter'); f?.focus(); f?.setSelectionRange(f.value.length, f.value.length); });
+            return;
+        }
+        if (t.dataset.scanN !== undefined) { sc.chatCount = Number(t.value) || 20; save(); return; }
+        if (t.dataset.v) { const i = Number(t.closest('.pz-vcard').dataset.i); if (b.voices[i]) { b.voices[i][t.dataset.v] = t.value; save(); } }
+        if (t.dataset.g) { const i = Number(t.closest('.pz-term').dataset.i); if (b.glossary[i]) { b.glossary[i][t.dataset.g] = t.value; save(); } }
+    });
+    root.addEventListener('click', async (ev) => {
+        const t = ev.target.closest('button');
+        if (!t) return;
+        const b = getBook(true);
+        if (t.dataset.add === 'voice') b.voices.unshift({ name: '', style: '', words: '' });
+        else if (t.dataset.add === 'term') { view.filter = ''; b.glossary.unshift({ src: '', dst: '' }); }
+        else if (t.dataset.del === 'voice') b.voices.splice(Number(t.dataset.i), 1);
+        else if (t.dataset.del === 'term') b.glossary.splice(Number(t.dataset.i), 1);
+        else if (t.matches('.pz-go')) {
+            view.busy = true; await render();
+            const ok = await runScan();
+            view.busy = false;
+            if (ok) view.tab = 'voices';
+        } else return;
+        save();
+        await render();
+    });
+
+    await render();
+    await new c.Popup(root, c.POPUP_TYPE.TEXT, '', { okButton: '닫기', wide: true, large: true, allowVerticalScrolling: true, leftAlign: true }).show();
+    const b = getBook();
+    if (b) {
+        b.voices = b.voices.filter(v => v.name.trim() || v.style.trim());
+        b.glossary = b.glossary.filter(g => g.src.trim() || g.dst.trim());
+        save();
+    }
+    refreshPanel();
+}
+
+function exportBook() {
+    const book = getBook();
+    if (!book || (!book.voices.length && !book.glossary.length)) { toastr.info('내보낼 항목이 없어요.', 'Prism'); return; }
+    const data = {
+        format: 'prism-book', version: 1, name: book.name, exportedAt: new Date().toISOString(),
+        voices: book.voices.filter(v => v.name?.trim()).map(v => ({ name: v.name.trim(), style: v.style || '', words: v.words || '' })),
+        glossary: book.glossary.filter(g => g.src?.trim() && g.dst?.trim()).map(g => ({ src: g.src.trim(), dst: g.dst.trim() })),
+    };
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    a.download = `prism-book-${(book.name || 'book').replace(/[\\/:*?"<>|]+/g, '_')}.json`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
+function parseBookFile(text) {
+    const d = JSON.parse(String(text).replace(/^﻿/, ''));
+    const str = (x, max = 4000) => (typeof x === 'string' ? x.slice(0, max) : '');
+    let voices, glossary;
+    if (d?.format === 'prism-book') { voices = d.voices; glossary = d.glossary; }
+    else if (d?.format === 'interpres-book') { voices = (d.voiceCards || []).map(v => ({ name: v.name, style: v.style })); glossary = d.glossary; }
+    else throw new Error('Prism(또는 Interpres) 말투·용어 파일이 아니에요.');
+    if (!Array.isArray(voices ?? []) || !Array.isArray(glossary ?? [])) throw new Error('파일 형식이 잘못되었어요.');
+    return {
+        voices: (voices || []).slice(0, 2000).map(v => ({ name: str(v?.name, 200), style: str(v?.style), words: str(v?.words, 1000) })),
+        glossary: (glossary || []).slice(0, 20000).map(g => ({ src: str(g?.src, 500), dst: str(g?.dst, 500) })),
+    };
+}
+
+async function importBook(file) {
+    if (!file) return;
+    if (!bookOwner()) { toastr.info('캐릭터 채팅에서 가져올 수 있어요.', 'Prism'); return; }
+    if (file.size > 5 * 1024 * 1024) { toastr.error('5MB 이하 파일만 가져올 수 있어요.', 'Prism'); return; }
+    try {
+        const data = parseBookFile(await file.text());
+        const c = ctx();
+        const r = await c.Popup.show.confirm('같은 항목이 이미 있으면?', '파일 내용으로 <b>갱신</b>할까요?<br><small>“새 항목만”을 누르면 기존 항목은 그대로 둬요.</small>', { okButton: '갱신', cancelButton: '새 항목만' });
+        if (r === null || r === undefined) return;
+        const { added, updated } = mergeBook(getBook(true), data, r === c.POPUP_RESULT.AFFIRMATIVE);
+        save();
+        refreshPanel();
+        toastr.success(`추가 ${added}개 · 갱신 ${updated}개`, '가져오기 완료');
+    } catch (e) {
+        toastr.error(String(e.message || e), '가져오기 실패');
+    }
+}

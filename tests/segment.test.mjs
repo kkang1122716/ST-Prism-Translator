@@ -71,3 +71,12 @@ const d = diffWords('그녀가 조용히 웃었다.', '그녀가 살며시 웃�
 assert.deepEqual(d.filter(w => w.changed).map(w => w.t), ['살며시']);
 assert.equal(d.map(w => w.t).join(''), '그녀가 살며시 웃었다.');
 console.log('diff tests passed');
+
+import { repairEdit, tokenize } from '../lib/segment.js';
+assert.equal(repairEdit('The <b>red</b> door', 'The red door'), '<b></b>The red door');
+assert.equal(repairEdit('The <b>red</b> door', 'The <b>crimson door'), 'The <b>crimson door</b>');
+assert.equal(repairEdit('Say {{user}} *hi*', 'Say *hello'), '{{user}}Say *hello*');
+assert.equal(repairEdit('**bold** text', '**bold text'), '**bold text**');
+assert.equal(repairEdit('a', 'line one\nline two'), 'line one line two');
+assert.deepEqual(tokenize('a <i>b</i>').map(p => p.token || p.text), ['a ', '<i>', 'b', '</i>']);
+console.log('repair tests passed');
