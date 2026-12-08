@@ -217,6 +217,11 @@ export function buildMessages({ source, from, to, nuance, speaker, mesId, batchB
 
 /* ---------------- translation pipeline ---------------- */
 
+/** A reply with no segment tags that reads like a refusal or an apology. */
+export function looksLikeRefusal(text) {
+    return /\b(I can(?:not|'t)|I'm (?:sorry|unable)|I am (?:sorry|unable)|I won't|cannot (?:assist|help|translate)|as an AI)\b|죄송|도와드릴 수 없|번역할 수 없|申し訳|できません|抱歉|无法/i.test(String(text));
+}
+
 /**
  * Translate the slots of a text. Earlier translations of the same text are never sent, so
  * every run is independent.
@@ -251,6 +256,7 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
 
     const groups = batches(targets.map(k => bodies[k])).map(g => g.map(j => targets[j]));
     let done = 0;
+    let refusal = '';
     onStep?.(0, groups.length);
     await Promise.all(groups.map(idx => withSlot(async () => {
         if (signal?.aborted) throw cancelledError();
@@ -258,7 +264,8 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
             const sub = list.map(k => bodies[k]);
             const reply = tidy(await callModel(s, buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies: sub }), { signal, withPreset: s.promptMode === 'preset' }));
             const map = parseNumbered(reply, sub.length);
-            if (!map.size && sub.length === 1 && reply && !reply.includes('\n')) map.set(1, reply);
+            if (!map.size && sub.length === 1 && reply && !reply.includes('\n') && !looksLikeRefusal(reply)) map.set(1, reply);
+            if (!map.size) refusal = reply;
             list.forEach((k, j) => {
                 const v = map.get(j + 1);
                 if (v && !suspicious(bodies[k], v)) out[k] = v;
@@ -271,6 +278,10 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
     })));
 
     const sent = groups.flat();
+    if (sent.length && sent.every(k => !out[k]) && refusal) {
+        throw new Error(`모델이 번역 대신 다른 답을 보냈어요: “${refusal.replace(/\s+/g, ' ').slice(0, 80)}…” `
+            + '거절이라면 설정 → 프롬프트에서 “내 프리셋도 함께”를 켜거나 다른 모델을 써 보세요.');
+    }
     await rememberBodies(from, to, nuance, sent.map(k => bodies[k]), sent.map(k => out[k]));
     return { seg, out, sent: sent.length, same, missing: sent.filter(k => !out[k]).length };
 }

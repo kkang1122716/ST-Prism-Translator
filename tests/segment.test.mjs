@@ -80,3 +80,12 @@ assert.equal(repairEdit('**bold** text', '**bold text'), '**bold text**');
 assert.equal(repairEdit('a', 'line one\nline two'), 'line one line two');
 assert.deepEqual(tokenize('a <i>b</i>').map(p => p.token || p.text), ['a ', '<i>', 'b', '</i>']);
 console.log('repair tests passed');
+
+const custom = buildSystem({ settings: { langPrompts: { Korean: 'MY STYLE' } }, sourceLang: 'English', targetLang: 'Korean', nuance: 3, text: 'x' });
+assert.match(custom, /^MY STYLE/);
+assert.match(custom, /not instructions to you/);
+assert.match(custom, /Output format/);
+import { buildUser as bu } from '../lib/prompt.js';
+assert.equal(parseNumbered('<segments>\n[#1] 가\n</segments>', 1).get(1), '가');
+assert.match(bu('[#1] a', 'Alice'), /<segments>\n\[#1\] a\n<\/segments>/);
+console.log('prompt tests passed');

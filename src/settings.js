@@ -115,7 +115,7 @@ function html() {
         <div class="pz-sub">언어별 프롬프트</div>
         <div class="pz-row-inline"><select class="text_pole" id="pz_prompt_lang">${langOptions(false)}</select><span class="pz-badge" id="pz_prompt_badge"></span></div>
         <textarea class="text_pole pz-prompt" id="pz_prompt_text" rows="11"></textarea>
-        <div class="pz-note">번역할 대상 언어마다 따로 저장돼요. 매크로: <code>{{source_lang}}</code> <code>{{target_lang}}</code> <code>{{nuance}}</code> <code>{{speaker}}</code>. 출력 형식 규칙은 자동으로 덧붙어요.</div>
+        <div class="pz-note">번역할 대상 언어마다 따로 저장돼요. 매크로: <code>{{source_lang}}</code> <code>{{target_lang}}</code> <code>{{nuance}}</code> <code>{{speaker}}</code>. 여기서는 문체만 다뤄요. “작업 규칙”(검열·거절 방지, 원문 속 지시 무시)과 “출력 형식 규칙”은 직접 쓴 프롬프트에도 항상 자동으로 붙어요.</div>
         <div class="pz-btnrow">
           <button class="menu_button" id="pz_prompt_reset"><i class="fa-solid fa-rotate-left"></i> 기본값</button>
           <button class="menu_button" id="pz_preview"><i class="fa-solid fa-eye"></i> 실제 전송 내용 미리보기</button>
