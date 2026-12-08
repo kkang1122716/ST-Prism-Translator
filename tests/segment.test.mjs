@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import { segmentize, assemble, extractBodies, numbered, parseNumbered, tidy, batches, parseJsonObject, hash } from '../lib/segment.js';
+import { buildSystem, buildMergeUser } from '../lib/prompt.js';
+
+const src = [
+    '*She smiles.* "Hello there."',
+    '',
+    '> quoted line',
+    '- item one',
+    '1. first',
+    '```js',
+    'const x = "do not translate";',
+    '```',
+    '<div class="box">',
+    '---',
+    '<style>',
+    '.a { color: red }',
+    '</style>',
+    '## Heading here   ',
+].join('\n');
+
+const seg = segmentize(src);
+assert.deepEqual(seg.slots.map(s => s.body), ['*She smiles.* "Hello there."', 'quoted line', 'item one', 'first', 'Heading here']);
+assert.deepEqual(seg.slots.map(s => s.pre), ['', '> ', '- ', '1. ', '## ']);
+
+const tr = assemble(seg, ['*그녀가 웃는다.* "안녕."', '인용', '항목 하나', '첫째', '제목']);
+const lines = tr.split('\n');
+assert.equal(lines.length, src.split('\n').length, 'layout kept');
+assert.equal(lines[2], '> 인용');
+assert.equal(lines[6], 'const x = "do not translate";');
+assert.equal(lines[13], '## 제목   ');
+assert.deepEqual(extractBodies(seg, tr), ['*그녀가 웃는다.* "안녕."', '인용', '항목 하나', '첫째', '제목']);
+assert.equal(extractBodies(seg, tr + '\nextra'), null);
+
+// missing slot falls back to source
+assert.equal(assemble(seg, [null, 'x', 'y', 'z', 'w']).split('\n')[0], '*She smiles.* "Hello there."');
+
+const n = numbered(['a', 'b']);
+assert.equal(n, '[#1] a\n[#2] b');
+const m = parseNumbered('Sure!\n[#1] 가\n  이어짐\n- [#2] 나\n[# 3 ] 다');
+assert.equal(m.get(1), '가 이어짐');
+assert.equal(m.get(2), '나');
+assert.equal(m.get(3), '다');
+
+assert.equal(tidy('<think>hmm</think>\n```\n[#1] x\n```'), '[#1] x');
+assert.deepEqual(batches(['aaaa', 'bbbb', 'cc'], 8, 10), [[0, 1], [2]]);
+assert.deepEqual(batches(['a', 'b', 'c'], 100, 2), [[0, 1], [2]]);
+assert.deepEqual(parseJsonObject('here:\n```json\n{"a":1}\n```'), { a: 1 });
+assert.notEqual(hash('a'), hash('b'));
+assert.equal(hash('same'), hash('same'));
+
+const sys = buildSystem({
+    settings: { langPrompts: {}, useBook: true, readerNotes: '반말' },
+    sourceLang: 'English', targetLang: 'Korean', nuance: 1,
+    book: { voices: [{ name: 'Alice', style: '반말' }, { name: 'Bob', style: '존댓말' }], glossary: [{ src: 'Mana', dst: '마나' }, { src: 'Zed', dst: '제드' }] },
+    text: 'Alice used mana.', speaker: 'Narrator',
+});
+assert.match(sys, /STRICTLY LITERAL/);
+assert.match(sys, /Alice: 반말/);
+assert.doesNotMatch(sys, /Bob/);
+assert.match(sys, /Mana → 마나/);
+assert.doesNotMatch(sys, /Zed/);
+assert.match(sys, /Output format/);
+assert.match(sys, /한국어/);
+assert.match(buildMergeUser([{ id: 1, source: 's', candidates: ['a', 'b'] }]), /\(B\) b/);
+
+console.log('all segment tests passed');
+
+import { diffWords } from '../lib/segment.js';
+const d = diffWords('그녀가 조용히 웃었다.', '그녀가 살며시 웃었다.');
+assert.deepEqual(d.filter(w => w.changed).map(w => w.t), ['살며시']);
+assert.equal(d.map(w => w.t).join(''), '그녀가 살며시 웃었다.');
+console.log('diff tests passed');
