@@ -3,6 +3,7 @@
 
 import { segmentize, assemble, extractBodies, diffWords, plain, tokenize, repairEdit, parseNumbered, tidy, batches } from '../lib/segment.js';
 import { NUANCE, buildMergeSystem, buildMergeUser } from '../lib/prompt.js';
+import { withoutNotes } from '../lib/notes.js';
 import { callModel } from '../lib/api.js';
 import {
     ctx, S, esc, jobs, hooks, isOurs, isForeign, isStale, prismOf, versionsOf, currentBodies,
@@ -157,7 +158,7 @@ function slotsOfBlock(m, block) {
     const now = currentBodies(m, seg);
     const hits = [];
     seg.slots.forEach((slot, k) => {
-        const a = norm(plain(now[k])).slice(0, 60);
+        const a = norm(plain(withoutNotes(now[k]))).slice(0, 60);
         const b = norm(plain(slot.body)).slice(0, 60);
         if ((a && shown.includes(a)) || (b && shown.includes(b))) hits.push(k);
     });
@@ -293,7 +294,9 @@ function onFloatingClick(ev) {
 
 const LETTER = (i) => String.fromCharCode(65 + i);
 const nuanceName = (n) => (n ? NUANCE[n]?.label : '골라 합침');
-const marked = (base, text) => diffWords(base, text).map(w => (w.changed ? `<mark class="pz-diff">${esc(w.t)}</mark>` : esc(w.t))).join('');
+/** Notes shown as plain text in the compare view: "단전[1] … [1] 설명". */
+const pretty = (t) => String(t ?? '').replace(/<sup>(\[\d+\])<\/sup>/g, '$1').replace(/<br>\s*<small>/g, '  ').replace(/<\/small>/g, '');
+const marked = (base, text) => diffWords(pretty(base), pretty(text)).map(w => (w.changed ? `<mark class="pz-diff">${esc(w.t)}</mark>` : esc(w.t))).join('');
 
 export async function openVersions(id) {
     id = Number(id);
@@ -339,8 +342,8 @@ export async function openVersions(id) {
             const body = st.editing.has(k)
                 ? `<textarea class="text_pole pz-edit-area" data-k="${k}" rows="3">${esc(chosen)}</textarea>`
                 : cands.map((x, ci) => `<button class="pz-cand ${x.text === chosen ? 'on' : ''}" data-k="${k}" data-text="${esc(x.text)}">
-                    <span class="pz-tag">${x.tags.join('·')}</span><span class="pz-txt">${ci === 0 ? esc(x.text) : marked(cands[0].text, x.text)}</span></button>`).join('')
-                  + (custom ? `<div class="pz-cand on pz-custom"><span class="pz-tag">수정</span><span class="pz-txt">${esc(chosen)}</span></div>` : '');
+                    <span class="pz-tag">${x.tags.join('·')}</span><span class="pz-txt">${ci === 0 ? esc(pretty(x.text)) : marked(cands[0].text, x.text)}</span></button>`).join('')
+                  + (custom ? `<div class="pz-cand on pz-custom"><span class="pz-tag">수정</span><span class="pz-txt">${esc(pretty(chosen))}</span></div>` : '');
             return `<div class="pz-row">
                 <div class="pz-src"><span class="pz-num">${k + 1}</span>${esc(slot.body)}</div>
                 <div class="pz-cands">${body}</div>
@@ -419,8 +422,10 @@ async function aiPick(seg, versions) {
     const s = S();
     const items = [];
     seg.slots.forEach((slot, k) => {
-        const cands = [...new Set(versions.map(v => v.b[k]).filter(Boolean))];
-        if (cands.length > 1) items.push({ k, source: slot.body, candidates: cands });
+        const full = [...new Set(versions.map(v => v.b[k]).filter(Boolean))];
+        // The editor model sees the lines without notes; a pick that matches one is mapped back to it.
+        const cands = [...new Set(full.map(withoutNotes))];
+        if (cands.length > 1) items.push({ k, source: slot.body, candidates: cands, full });
     });
     if (!items.length) throw new Error('버전끼리 다른 문단이 없어요.');
     const result = {};
@@ -429,7 +434,12 @@ async function aiPick(seg, versions) {
         const sub = idx.map(i => items[i]);
         const user = buildMergeUser(sub.map((it, j) => ({ id: j + 1, source: it.source, candidates: it.candidates })));
         const map = parseNumbered(tidy(await callModel(s, [{ role: 'system', content: buildMergeSystem(s.viewLang) }, { role: 'user', content: user }])), sub.length);
-        sub.forEach((it, j) => { const v = map.get(j + 1); if (v) result[it.k] = v.replace(/^\(([A-Z])\)\s*/, ''); });
+        sub.forEach((it, j) => {
+            const v = map.get(j + 1);
+            if (!v) return;
+            const text = v.replace(/^\(([A-Z])\)\s*/, '');
+            result[it.k] = it.full.find(f => withoutNotes(f) === text) ?? text;
+        });
     })));
     return result;
 }
@@ -531,7 +541,7 @@ export async function translateInput() {
     const to = s.storyLang === 'Auto' ? 'English' : s.storyLang;
     btn.addClass('fa-spin');
     try {
-        const res = await translateSlots(text, { from: s.viewLang, to, nuance: 3, speaker: ctx().name1 });
+        const res = await translateSlots(text, { from: s.viewLang, to, nuance: 3, speaker: ctx().name1, notes: false });
         if (!res.out.some(Boolean)) { toastr.info('이미 이야기 언어로 쓰여 있어요.', 'Prism'); return; }
         const out = assemble(res.seg, res.out);
         box.value = out;

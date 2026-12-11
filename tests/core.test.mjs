@@ -16,7 +16,8 @@ globalThis.fetch = async (url, { body, signal }) => {
   calls++;
   const msgs = JSON.parse(body).messages;
   const user = msgs[msgs.length - 1].content;
-  const tags = [...user.matchAll(/\[#(\d+)\] (.*)/g)].map(m => `[#${m[1]}] KO:${m[2]}`).join('\n');
+  globalThis.lastSystem = msgs.find(m => m.role === 'system')?.content || '';
+  const tags = globalThis.replyFor ? globalThis.replyFor(user) : [...user.matchAll(/\[#(\d+)\] (.*)/g)].map(m => `[#${m[1]}] KO:${m[2]}`).join('\n');
   await new Promise((ok, fail) => { const t = setTimeout(ok, 50); signal?.addEventListener('abort', () => { clearTimeout(t); fail(Object.assign(new Error('aborted'), { name: 'AbortError' })); }); });
   return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: tags } }] }) };
 };
@@ -52,4 +53,39 @@ assert.equal(calls, 1, 'line with the new term goes to the model again');
 saves = 0;
 await Promise.all([core.saveChatSoon(), core.saveChatSoon(), core.saveChatSoon(), core.saveChatSoon()]);
 assert.ok(saves <= 2, `folded saves: ${saves}`);
+
+// Notes: marker in the line, note lines after the segments, shown under that line only.
+chat.push({ name: 'Ann', mes: 'He gathered qi in his dantian.\n\nShe laughed.', is_user: false, extra: {} });
+globalThis.replyFor = () => '[#1] 그는 단전[^1]에 기를 모았다.\n[#2] 그녀가 웃었다.\n\n역주:\n[^1] 단전: 배꼽 아래, 기를 모으는 자리.';
+assert.equal(await core.translateMessage(1), true);
+assert.ok(globalThis.lastSystem.includes("Translator's notes"), 'notes rules sent');
+assert.equal(chat[1].extra.display_text,
+  '그는 단전<sup>[1]</sup>에 기를 모았다.<br><small>[1] 단전: 배꼽 아래, 기를 모으는 자리.</small>\n\n그녀가 웃었다.');
+
+// Notes off: no rules sent, stray markers removed, cache kept apart.
+s.notes = false;
+globalThis.replyFor = () => '[#1] 그는 단전[^1]에 기를 모았다.\n[#2] 그녀가 웃었다.\n[^1] 단전: 설명';
+calls = 0;
+assert.equal(await core.translateMessage(1), true);
+assert.equal(calls, 1, 'notes setting is part of the cache key');
+assert.ok(!globalThis.lastSystem.includes("Translator's notes"));
+assert.equal(chat[1].extra.display_text, '그는 단전에 기를 모았다.\n\n그녀가 웃었다.');
+s.notes = true;
+
+// Reference passages go without notes.
+s.contextOn = true;
+chat.push({ name: 'Ann', mes: 'Then she left.', is_user: false, extra: {} });
+await core.translateMessage(1, { redo: true });
+globalThis.replyFor = (u) => '[#1] 그리고 그녀는 떠났다.';
+await core.translateMessage(2);
+assert.ok(globalThis.lastSystem.includes('<translation>'), 'context sent');
+assert.ok(!/<small>|<sup>/.test(globalThis.lastSystem), 'no notes in the context');
+s.contextOn = false;
+
+// Batch size: 0 = one request per message, otherwise split by characters.
+s.batchChars = 0;
+assert.deepEqual(core.batchLimits(), { chars: Infinity, count: Infinity });
+s.batchChars = 2000;
+assert.equal(core.batchLimits().chars, 2000);
+s.batchChars = 5000;
 console.log('core smoke tests passed');

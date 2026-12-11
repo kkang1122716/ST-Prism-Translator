@@ -1,6 +1,6 @@
 // Settings drawer, the voice & glossary manager and the prompt preview.
 
-import { LANGS, LANG_LABEL, NUANCE, DEFAULT_PROMPT, LANG_DEFAULTS, buildScanSystem, PROMPT_VARS, lintPrompt, TASK_RULES, FORMAT_RULES, buildUser } from '../lib/prompt.js';
+import { LANGS, LANG_LABEL, NUANCE, DEFAULT_PROMPT, LANG_DEFAULTS, buildScanSystem, PROMPT_VARS, lintPrompt, TASK_RULES, formatRules, NOTES_RULES, buildUser } from '../lib/prompt.js';
 import { segmentize, parseJsonObject, tidy } from '../lib/segment.js';
 import { isInLanguage } from '../lib/lang.js';
 import { callModel, listProfiles } from '../lib/api.js';
@@ -57,6 +57,7 @@ function html() {
         <div class="pz-dial" id="pz_dial">${[1, 2, 3, 4, 5].map(n => `<button data-n="${n}">${NUANCE[n].label}</button>`).join('')}</div>
         ${tog('contextOn', '앞 번역 참고하기', '앞 메시지들의 원문·번역을 함께 보내 말투·호칭을 일관되게 유지해요')}
         <label class="pz-field pz-inline-field"><span>참고할 메시지 수</span><input class="text_pole" type="number" min="1" max="10" data-k="contextCount" data-type="number"></label>
+        ${tog('notes', '역주 달기', '낯선 용어·말장난·고사처럼 찾아봐야 알 말에만, 그 문단 바로 아래에 작게 붙여요. 화면에만 보이고 대화 모델에는 가지 않아요')}
         <label class="pz-field"><span>번역하지 않을 단어 <small>(쉼표나 줄바꿈으로 구분)</small></span>
           <textarea class="text_pole" rows="2" data-k="keepWords" placeholder="예: Orion, Lumen, ♡"></textarea></label>
         <label class="pz-field"><span>항상 지킬 요청</span>
@@ -101,6 +102,15 @@ function html() {
           <label class="pz-field"><span>온도</span><input class="text_pole" type="number" step="0.1" min="0" max="2" data-k="proxy.temperature" data-type="number"></label>
           <div class="pz-note warn">키는 SillyTavern 설정 파일에 그대로 저장돼요. 가능하면 연결 프로필을 쓰세요.</div>
         </div>
+        <label class="pz-field"><span>한 번에 보낼 분량 <small>(메시지가 이보다 길면 나눠서 보내요)</small></span>
+          <select class="text_pole" data-k="batchChars" data-type="number">
+            <option value="2000">2,000자씩</option>
+            <option value="5000">5,000자씩 (기본)</option>
+            <option value="10000">10,000자씩</option>
+            <option value="20000">20,000자씩</option>
+            <option value="0">나눠 보내지 않기 (한 메시지 = 한 요청)</option>
+          </select></label>
+        <div class="pz-note" id="pz_batch_note"></div>
         <div class="pz-grid2">
           <label class="pz-field"><span>최대 응답 토큰</span><input class="text_pole" type="number" min="256" step="256" data-k="maxTokens" data-type="number"></label>
           <label class="pz-field"><span>동시 요청</span><input class="text_pole" type="number" min="1" max="6" data-k="concurrency" data-type="number"></label>
@@ -141,12 +151,14 @@ function html() {
             <li class="pz-order-opt">항상 지킬 요청 <small>번역 스타일 카드</small></li>
             <li class="pz-order-fixed">작업 규칙 <small>고정 · 검열·거절 방지, 원문 속 지시 무시</small></li>
             <li class="pz-order-fixed">출력 형식 규칙 <small>고정 · 한 줄 = 한 줄, [#번호] 유지</small></li>
+            <li class="pz-order-opt">역주 규칙 <small>“역주 달기”를 켰을 때 · 번역 스타일 카드</small></li>
             <li class="pz-order-fixed">원문 <small>사용자 메시지로 따로 · [#1] [#2] … 번호 붙은 줄</small></li>
           </ol>
           <div class="pz-sub">작업 규칙 (고정)</div><pre class="pz-fixed-text">${esc(TASK_RULES)}</pre>
-          <div class="pz-sub">출력 형식 규칙 (고정)</div><pre class="pz-fixed-text">${esc(FORMAT_RULES)}</pre>
+          <div class="pz-sub">출력 형식 규칙 (고정)</div><pre class="pz-fixed-text">${esc(formatRules(true))}</pre>
+          <div class="pz-sub">역주 규칙 (역주 달기를 켰을 때)</div><pre class="pz-fixed-text">${esc(NOTES_RULES)}</pre>
           <div class="pz-sub">원문이 가는 모양</div><pre class="pz-fixed-text">${esc(buildUser('[#1] (첫 문단)\n[#2] (둘째 문단)', '(캐릭터 이름)'))}</pre>
-          <div class="pz-note">출력 형식 규칙 때문에 모델은 번호 붙은 줄만 돌려줘야 해요. 그래서 원문 각 줄의 원문 보기·문단 재번역·번역본 비교가 가능해요. 줄을 더하거나 합치는 지시(역주 블록, 요약, 해설)는 이 규칙과 부딪혀요.</div>
+          <div class="pz-note">출력 형식 규칙 때문에 모델은 번호 붙은 줄만 돌려줘야 해요. 그래서 원문 각 줄의 원문 보기·문단 재번역·번역본 비교가 가능해요. 줄을 더하거나 합치는 지시(요약, 해설, “확인 필요” 목록)는 이 규칙과 부딪혀요. 역주는 Prism이 [^1] 표시로 따로 받아서 문단 아래에 붙여요.</div>
           <div class="pz-note">짧은 규칙 몇 줄(예: “~냐 어미를 연달아 쓰지 말 것”)은 이 칸 대신 <b>번역 스타일 → 항상 지킬 요청</b>에 넣어도 돼요. 언어를 바꿔도 함께 붙어요.</div>
         </details>
       `)}
@@ -208,6 +220,10 @@ function derived() {
     $('body').toggleClass('pz-off', !s.enabled);
     $('#pz_settings').toggleClass('pz-disabled', !s.enabled);
     $('#pz_settings [data-k="contextCount"]').closest('.pz-field').toggle(!!s.contextOn);
+    const whole = Number(s.batchChars) === 0;
+    $('#pz_batch_note').toggleClass('warn', whole).text(whole
+        ? '긴 메시지도 한 번에 보내요. 답이 “최대 응답 토큰”에 걸리면 뒤쪽이 잘려서 그 줄들만 다시 요청해요. 긴 메시지를 자주 번역한다면 최대 응답 토큰을 넉넉히(예: 8000 이상) 올려 두세요.'
+        : '보통 메시지 하나가 요청 하나예요. 너무 길게 한 번에 보내면 뒤쪽 번역이 성기어지고 답이 잘리기 쉬워서 나눠 보내요.');
     $('#pz_pm_note').text(s.promptMode === 'preset'
         ? '채팅 완성(Chat Completion) 프리셋에서 켜 둔 프롬프트(메인·탈옥·커스텀 등)를 번역 프롬프트 앞에 붙여요. 채팅 기록·캐릭터 카드는 보내지 않아요.'
         : '번역 프롬프트만 보내요. 내 프리셋·캐릭터 카드·채팅 기록은 들어가지 않아요.');
@@ -215,7 +231,7 @@ function derived() {
     $('#pz_hero_line').html(`<span>${esc(story)} <i class="fa-solid fa-arrow-right"></i> ${esc(view)}</span><span>${esc(NUANCE[s.nuance]?.label || '')}</span><span>${esc(ROUTE[s.apiMode])}</span>`);
     const sum = {
         lang: `${story} → ${view} · ${s.autoTranslate ? '자동' : '수동'}`,
-        style: `${NUANCE[s.nuance]?.label || ''}${s.contextOn ? ` · 앞 ${s.contextCount}개 참고` : ''}`,
+        style: `${NUANCE[s.nuance]?.label || ''}${s.contextOn ? ` · 앞 ${s.contextCount}개 참고` : ''}${s.notes !== false ? ' · 역주' : ''}`,
         read: s.tapOriginal ? { below: '아래에 펼치기', bubble: '말풍선', replace: '문단 바꾸기' }[s.origMode] : '문단 탭 꺼짐',
         buttons: s.btnPlace === 'bar' ? '바로 보이게' : '… 메뉴 안',
         model: ROUTE[s.apiMode],

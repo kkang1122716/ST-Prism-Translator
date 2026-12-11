@@ -14,6 +14,7 @@ import { buildSystem, buildUser, presetMessages, promptFor, splitWords } from '.
 import { callModel, cancelledError } from '../lib/api.js';
 import { isInLanguage } from '../lib/lang.js';
 import { cacheGet, cacheSet } from '../lib/cache.js';
+import { extractNotes, attachNotes, stripMarks, textWithoutNotes } from '../lib/notes.js';
 
 export const MODULE = 'prism_translator';
 export const ctx = () => SillyTavern.getContext();
@@ -34,6 +35,7 @@ export const DEFAULTS = Object.freeze({
     contextCount: 2,
     keepWords: '',
     readerNotes: '',
+    notes: true,                // translator's notes (역주) under the lines that need them
     // reading
     tapOriginal: true,
     origMode: 'below',          // below | bubble | replace
@@ -50,6 +52,7 @@ export const DEFAULTS = Object.freeze({
     proxy: { provider: 'openai', url: '', key: '', model: '', temperature: 0.4 },
     maxTokens: 4000,
     concurrency: 2,
+    batchChars: 5000,           // characters per request; 0 = send each message in one request
     // prompt
     promptMode: 'translator',   // translator | preset
     langPrompts: {},
@@ -208,17 +211,28 @@ function instructionTag(body) {
     return hash([terms.join('\n'), voices.join('\n'), keep.join('\n'), String(s.readerNotes || '').trim()].join('\u0001'));
 }
 
-function cacheKey(from, to, nuance, body) {
+/** Translator's notes are on unless turned off in settings. */
+export const notesOn = () => S().notes !== false;
+
+function cacheKey(from, to, nuance, body, notes = notesOn()) {
     const s = S();
-    return hash(`${from}|${to}|${nuance}|${hash(promptFor(s, to))}|${instructionTag(body)}|${body}`);
+    return hash(`${from}|${to}|${nuance}|${notes ? 'n' : ''}|${hash(promptFor(s, to))}|${instructionTag(body)}|${body}`);
 }
 
-export async function rememberBodies(from, to, nuance, sources, bodies) {
+export async function rememberBodies(from, to, nuance, sources, bodies, notes = notesOn()) {
     const s = S();
     if (!s.cacheOn) return;
     for (let k = 0; k < sources.length; k++) {
-        if (bodies[k] && bodies[k] !== sources[k]) await cacheSet(cacheKey(from, to, nuance, sources[k]), bodies[k], Number(s.cacheMax) || 3000);
+        if (bodies[k] && bodies[k] !== sources[k]) await cacheSet(cacheKey(from, to, nuance, sources[k], notes), bodies[k], Number(s.cacheMax) || 3000);
     }
+}
+
+/** Size of one request: characters and lines per batch. 0 characters = no splitting. */
+export function batchLimits() {
+    const n = Number(S().batchChars);
+    if (n === 0) return { chars: Infinity, count: Infinity };
+    const chars = Number.isFinite(n) && n > 0 ? Math.max(1000, n) : 5000;
+    return { chars, count: Math.max(60, Math.round(chars / 80)) };
 }
 
 /** Earlier Prism translations in this chat, sent as reference for a consistent voice. */
@@ -230,7 +244,8 @@ function contextFor(id) {
     for (let i = id - 1; i >= 0 && out.length < Number(s.contextCount); i--) {
         const m = chat[i];
         if (!m || m.is_system || !isOurs(m)) continue;
-        out.unshift({ src: String(m.mes).slice(-1500), dst: String(m.extra.display_text).slice(-1500) });
+        // Notes are for the reader only: the reference passages go without them.
+        out.unshift({ src: String(m.mes).slice(-1500), dst: textWithoutNotes(m.extra.display_text).slice(-1500) });
     }
     return out;
 }
@@ -239,11 +254,11 @@ function contextFor(id) {
  * The exact messages sent to the model for one batch.
  * @returns {{role:string, content:string}[]}
  */
-export function buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies }) {
+export function buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies, notes = notesOn() }) {
     const s = S();
     const system = buildSystem({
         settings: s, sourceLang: from, targetLang: to, nuance, book: getBook(), text: source, speaker,
-        context: contextFor(mesId),
+        context: contextFor(mesId), notes,
     });
     const msgs = s.promptMode === 'preset' ? presetMessages(ctx()) : [];
     msgs.push({ role: 'system', content: system });
@@ -265,9 +280,10 @@ export function looksLikeRefusal(text) {
  * @param {object} o
  * @param {number[]} [o.only] slot indices to translate (default: all)
  * @param {boolean} [o.fresh] ignore the cache (retranslation)
+ * @param {boolean} [o.notes] ask for translator's notes (default: the setting)
  * @returns {Promise<{ seg, out: (string|null)[], sent: number, same: number, missing: number }>}
  */
-export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, fresh = false } = {}) {
+export async function translateSlots(source, { from, to, nuance, speaker, mesId, signal, onStep, only, fresh = false, notes = notesOn() } = {}) {
     const s = S();
     const seg = segmentize(source);
     const bodies = seg.slots.map(x => x.body);
@@ -284,13 +300,14 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
     if (s.cacheOn && !fresh) {
         const left = [];
         for (const k of targets) {
-            const hit = await cacheGet(cacheKey(from, to, nuance, bodies[k]));
+            const hit = await cacheGet(cacheKey(from, to, nuance, bodies[k], notes));
             if (hit) out[k] = hit; else left.push(k);
         }
         targets = left;
     }
 
-    const groups = batches(targets.map(k => bodies[k])).map(g => g.map(j => targets[j]));
+    const lim = batchLimits();
+    const groups = batches(targets.map(k => bodies[k]), lim.chars, lim.count).map(g => g.map(j => targets[j]));
     let done = 0;
     let refusal = '';
     onStep?.(0, groups.length);
@@ -298,7 +315,9 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
         if (signal?.aborted) throw cancelledError();
         const ask = async (list) => {
             const sub = list.map(k => bodies[k]);
-            const reply = tidy(await callModel(s, buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies: sub }), { signal, withPreset: s.promptMode === 'preset' }));
+            const raw = tidy(await callModel(s, buildMessages({ source, from, to, nuance, speaker, mesId, batchBodies: sub, notes }), { signal, withPreset: s.promptMode === 'preset' }));
+            // Note lines ("[^1] ...") come after the segments; take them out before reading the tags.
+            const { text: reply, notes: noteMap } = extractNotes(raw);
             const map = parseNumbered(reply, sub.length);
             if (!map.size && sub.length === 1 && reply && !reply.includes('\n') && !looksLikeRefusal(reply)) map.set(1, reply);
             if (!map.size) refusal = reply;
@@ -306,8 +325,8 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
                 const v = map.get(j + 1);
                 // Lines that lost a {{macro}} or an HTML tag are retried once, then left as the source.
                 // ('main' goes through generateRaw, which turns {{user}} etc. into names before sending.)
-                const ok = v && !suspicious(bodies[k], v) ? acceptLine(bodies[k], v, { macros: s.apiMode !== 'main' }) : null;
-                if (ok) out[k] = ok;
+                const ok = v && !suspicious(bodies[k], stripMarks(v)) ? acceptLine(bodies[k], v, { macros: s.apiMode !== 'main' }) : null;
+                if (ok) out[k] = notes ? attachNotes(ok, noteMap) : stripMarks(ok);
             });
         };
         await ask(idx);
@@ -321,7 +340,7 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
         throw new Error(`모델이 번역 대신 다른 답을 보냈어요: “${refusal.replace(/\s+/g, ' ').slice(0, 80)}…” `
             + '거절이라면 설정 → 프롬프트에서 “내 프리셋도 함께”를 켜거나 다른 모델을 써 보세요.');
     }
-    await rememberBodies(from, to, nuance, sent.map(k => bodies[k]), sent.map(k => out[k]));
+    await rememberBodies(from, to, nuance, sent.map(k => bodies[k]), sent.map(k => out[k]), notes);
     return { seg, out, sent: sent.length, same, missing: sent.filter(k => !out[k]).length };
 }
 
