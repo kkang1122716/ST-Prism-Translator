@@ -10,9 +10,9 @@
 // - A line-level cache in IndexedDB (lib/cache.js) avoids paying twice for the same line.
 
 import { hash, segmentize, assemble, extractBodies, numbered, parseNumbered, tidy, batches, suspicious, acceptLine } from '../lib/segment.js';
-import { buildSystem, buildUser, presetMessages, promptFor, splitWords } from '../lib/prompt.js';
+import { buildSystem, buildUser, presetMessages, promptFor, splitWords, pairKey, LANG_LABEL } from '../lib/prompt.js';
 import { callModel, cancelledError } from '../lib/api.js';
-import { isInLanguage } from '../lib/lang.js';
+import { isInLanguage, detectLanguage, sameLanguage } from '../lib/lang.js';
 import { cacheGet, cacheSet } from '../lib/cache.js';
 import { extractNotes, attachNotes, stripMarks, textWithoutNotes } from '../lib/notes.js';
 
@@ -266,6 +266,56 @@ export function buildMessages({ source, from, to, nuance, speaker, mesId, batchB
     return msgs;
 }
 
+/* ---------------- story language ---------------- */
+
+const label = (l) => LANG_LABEL[l] || l;
+
+/**
+ * The story language to translate a text from: the setting, or under 자동 감지 the language
+ * the text is written in, so the prompt of that language pair is used. 'Auto' when unclear.
+ */
+export function storyLangOf(text) {
+    const s = S();
+    if (s.storyLang !== 'Auto') return s.storyLang;
+    let d = detectLanguage(text);
+    if (d && d.startsWith('Chinese')) {
+        // Simplified and traditional are hard to tell apart: use the one that has a prompt.
+        const has = (l) => !!String(s.langPrompts?.[pairKey(l, s.viewLang)] || '').trim();
+        const simp = has('Chinese (Simplified)'), trad = has('Chinese (Traditional)');
+        if (simp !== trad) d = simp ? 'Chinese (Simplified)' : 'Chinese (Traditional)';
+        else if (d === 'Chinese') d = 'Chinese (Simplified)';
+    }
+    return d && !sameLanguage(d, s.viewLang) ? d : 'Auto';
+}
+
+const warnedLang = new Set();
+/**
+ * The story language is fixed but this message reads like another language: say so once per
+ * chat and language. Clicking the notice switches the story language and retranslates.
+ */
+function checkStoryLang(id, text) {
+    const s = S();
+    if (s.storyLang === 'Auto') return;
+    const d = detectLanguage(text, 40);
+    if (!d || sameLanguage(d, s.storyLang) || sameLanguage(d, s.viewLang)) return;
+    const c = ctx();
+    const key = `${c.chatId ?? c.getCurrentChatId?.() ?? ''}|${s.storyLang}|${d}`;
+    if (warnedLang.has(key)) return;
+    warnedLang.add(key);
+    const target = d === 'Chinese' ? 'Chinese (Simplified)' : d;
+    toastr.info(`이 메시지는 ${label(target)}로 보이는데, 이야기 언어는 ${label(s.storyLang)}로 되어 있어요. `
+        + `이 알림을 누르면 이야기 언어를 ${label(target)}로 바꾸고 이 메시지를 다시 번역해요. `
+        + '이야기 언어를 “자동 감지”로 두면 메시지마다 맞는 프롬프트를 골라요.', 'Prism', {
+        timeOut: 15000, extendedTimeOut: 5000, closeButton: true,
+        onclick: () => {
+            S().storyLang = target;
+            save();
+            hooks.onSettingsChanged?.();
+            translateMessage(id, { redo: true });
+        },
+    });
+}
+
 /* ---------------- translation pipeline ---------------- */
 
 /** A reply with no segment tags that reads like a refusal or an apology. */
@@ -366,9 +416,10 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
     jobs.set(id, ctrl);
     const mine = () => jobs.get(id) === ctrl;
     hooks.onBusy?.(id);
+    checkStoryLang(id, source);
     try {
         const res = await translateSlots(source, {
-            from: s.storyLang, to: s.viewLang, nuance: used, speaker: m.name, mesId: id, signal: ctrl.signal,
+            from: storyLangOf(source), to: s.viewLang, nuance: used, speaker: m.name, mesId: id, signal: ctrl.signal,
             onStep: (d, t) => hooks.onProgress?.(id, d, t), only, fresh: redo,
         });
         if (!mine() || c.chat[id] !== m || m.mes !== source) return false; // replaced or changed meanwhile
@@ -418,7 +469,7 @@ export function saveChatSoon() {
 }
 
 /** UI callbacks, filled in by the chat UI module. */
-export const hooks = { onBusy: null, onProgress: null, onDone: null, onIdle: null };
+export const hooks = { onBusy: null, onProgress: null, onDone: null, onIdle: null, onSettingsChanged: null };
 
 /* ---------------- storage helpers ---------------- */
 

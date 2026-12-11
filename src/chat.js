@@ -8,7 +8,7 @@ import { callModel } from '../lib/api.js';
 import {
     ctx, S, esc, jobs, hooks, isOurs, isForeign, isStale, prismOf, versionsOf, currentBodies,
     storeTranslation, dropTranslation, translateMessage, translateSlots, rememberBodies, withSlot,
-    cancelMessage, cancelAll,
+    cancelMessage, cancelAll, storyLangOf,
 } from './core.js';
 
 /* ------------------------------------------------------------------ */
@@ -412,7 +412,7 @@ export async function openVersions(id) {
     if (final === msg.extra.display_text && !(s.clearAltOnMerge && p.alt?.length)) return;
     storeTranslation(msg, final, { n: 0, keepPrev: !s.clearAltOnMerge });
     if (s.clearAltOnMerge) delete msg.extra.prism.alt;
-    await rememberBodies(s.storyLang, s.viewLang, s.nuance, seg.slots.map(x => x.body), st.chosen);
+    await rememberBodies(storyLangOf(source), s.viewLang, s.nuance, seg.slots.map(x => x.body), st.chosen);
     rerender(id);
     await c.saveChat();
     toastr.success('고른 번역을 적용했어요.', 'Prism');
@@ -514,7 +514,7 @@ export async function openEditor(id, focus = null) {
     if (!changed) return;
     const s = S();
     storeTranslation(msg, assemble(seg, after), { n: prismOf(msg).n, keepPrev: true });
-    await rememberBodies(s.storyLang, s.viewLang, s.nuance, seg.slots.map(x => x.body), after);
+    await rememberBodies(storyLangOf(msg.mes), s.viewLang, s.nuance, seg.slots.map(x => x.body), after);
     rerender(id);
     await c.saveChat();
     toastr.success(`${changed}개 문단을 고쳤어요.`, 'Prism');
@@ -538,7 +538,10 @@ export async function translateInput() {
         return;
     }
     if (!text.trim()) return;
-    const to = s.storyLang === 'Auto' ? 'English' : s.storyLang;
+    // Under 자동 감지, write in the language of the latest reply.
+    const last = s.storyLang === 'Auto' ? [...ctx().chat].reverse().find(m => !m.is_user && !m.is_system && String(m.mes || '').trim()) : null;
+    const seen = last ? storyLangOf(last.mes) : 'Auto';
+    const to = s.storyLang !== 'Auto' ? s.storyLang : (seen !== 'Auto' ? seen : 'English');
     btn.addClass('fa-spin');
     try {
         const res = await translateSlots(text, { from: s.viewLang, to, nuance: 3, speaker: ctx().name1, notes: false });

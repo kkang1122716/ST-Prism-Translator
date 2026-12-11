@@ -26,3 +26,14 @@ assert.ok(hasNotes(shown));
 assert.equal(withoutNotes(shown), '단전에');
 assert.equal(textWithoutNotes(`${shown}\n\n둘째 줄`), '단전에\n\n둘째 줄');
 console.log('notes tests passed');
+
+import { detectLanguage, sameLanguage } from '../lib/lang.js';
+assert.equal(detectLanguage('He looked at her and smiled. She was not sure what to say to him.'), 'English');
+assert.equal(detectLanguage('他看着她笑了。她不知道该对他说什么，但这个夜晚很冷。'), 'Chinese (Simplified)');
+assert.equal(detectLanguage('他看著她笑了。她不知道該對他說什麼，但這個夜晚很冷。'), 'Chinese (Traditional)');
+assert.equal(detectLanguage('彼は彼女を見て微笑んだ。何を言えばいいのか分からなかった。'), 'Japanese');
+assert.equal(detectLanguage('그는 그녀를 보고 웃었다. 무슨 말을 해야 할지 몰랐다.'), 'Korean');
+assert.equal(detectLanguage('Hi there'), null);
+assert.ok(sameLanguage('Chinese (Simplified)', 'Chinese (Traditional)'));
+assert.ok(!sameLanguage('English', 'Korean'));
+console.log('language detection tests passed');

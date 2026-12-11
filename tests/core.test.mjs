@@ -1,7 +1,7 @@
 // Smoke test for core.js with a fake SillyTavern.
 import assert from 'node:assert/strict';
 const toasts = [];
-globalThis.toastr = { info: (m) => toasts.push(['info', m]), warning: (m) => toasts.push(['warn', m]), error: (m) => toasts.push(['error', m]), success: () => {} };
+globalThis.toastr = { info: (m, t, o) => toasts.push(['info', m, o]), warning: (m) => toasts.push(['warn', m]), error: (m) => toasts.push(['error', m]), success: () => {} };
 const store = new Map();
 const lf = { createInstance: () => ({ getItem: async k => store.get(k) ?? null, setItem: async (k, v) => store.set(k, v), removeItem: async k => store.delete(k), clear: async () => store.clear() }) };
 let saves = 0;
@@ -88,4 +88,34 @@ assert.deepEqual(core.batchLimits(), { chars: Infinity, count: Infinity });
 s.batchChars = 2000;
 assert.equal(core.batchLimits().chars, 2000);
 s.batchChars = 5000;
+
+// 자동 감지: each message uses the prompt of its own language pair.
+s.storyLang = 'Auto';
+s.langPrompts = { 'Chinese (Simplified)>Korean': 'ZH PROMPT', 'English>Korean': 'EN PROMPT' };
+chat.push({ name: 'Ann', mes: '他看着她笑了。她不知道该对他说什么，但这个夜晚很冷。', is_user: false, extra: {} });
+globalThis.replyFor = () => '[#1] 그는 그녀를 보며 웃었다.';
+await core.translateMessage(chat.length - 1);
+assert.ok(globalThis.lastSystem.startsWith('ZH PROMPT'), 'Chinese pair prompt');
+chat.push({ name: 'Ann', mes: 'He looked at her and smiled. She was not sure what to say to him.', is_user: false, extra: {} });
+await core.translateMessage(chat.length - 1);
+assert.ok(globalThis.lastSystem.startsWith('EN PROMPT'), 'English pair prompt');
+assert.equal(core.storyLangOf('짧은 한국어 문장이에요. 이건 보는 언어라서 자동으로 둬요.'), 'Auto');
+
+// Fixed story language, message in another language: one notice per chat and language.
+s.storyLang = 'Chinese (Simplified)';
+toasts.length = 0;
+chat.push({ name: 'Ann', mes: 'He looked at her and smiled. She was not sure what to say to him, but the night was cold and long.', is_user: false, extra: {} });
+await core.translateMessage(chat.length - 1);
+await core.translateMessage(chat.length - 1, { redo: true });
+const notice = toasts.filter(t => t[1].includes('이야기 언어'));
+assert.equal(notice.length, 1, 'notice once');
+assert.ok(notice[0][1].includes('영어'));
+let changed = 0;
+core.hooks.onSettingsChanged = () => changed++;
+notice[0][2].onclick();
+assert.equal(s.storyLang, 'English');
+assert.equal(changed, 1);
+await new Promise(r => setTimeout(r, 150));
+s.storyLang = 'English';
+s.langPrompts = {};
 console.log('core smoke tests passed');

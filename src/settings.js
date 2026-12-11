@@ -5,7 +5,7 @@ import { segmentize, parseJsonObject, tidy } from '../lib/segment.js';
 import { isInLanguage } from '../lib/lang.js';
 import { callModel, listProfiles } from '../lib/api.js';
 import { cacheCount, cacheClear } from '../lib/cache.js';
-import { ctx, S, save, esc, bookOwner, getBook, buildMessages, forEachExtra, storageStats } from './core.js';
+import { ctx, S, save, esc, hooks, bookOwner, getBook, buildMessages, forEachExtra, storageStats } from './core.js';
 import { refreshButtons, decorateAll, rerender, translateChat } from './chat.js';
 
 const langLabel = (l) => (l === 'Auto' ? '자동 감지' : LANG_LABEL[l] || l);
@@ -43,6 +43,7 @@ function html() {
           <button class="pz-swap" id="pz_swap" title="서로 바꾸기"><i class="fa-solid fa-arrow-right-arrow-left"></i></button>
           <label class="pz-field"><span>보는 언어</span><select class="text_pole" data-k="viewLang">${langOptions(false)}</select></label>
         </div>
+        <div class="pz-note">이야기 언어를 <b>자동 감지</b>로 두면 메시지마다 언어를 보고, 프롬프트 카드에 그 언어 조합 칸이 있으면 그걸 써요. 언어를 정해 두었는데 다른 언어 메시지가 오면 한 번 알려 드려요.</div>
         ${tog('autoTranslate', 'AI 응답 자동 번역')}
         ${tog('autoGreeting', '첫 인사말(그리팅)도 자동 번역', '끄면 그리팅은 번역 버튼을 눌렀을 때만 번역해요')}
         ${tog('translateUser', '내 메시지도 번역')}
@@ -131,7 +132,7 @@ function html() {
         </div>
         <div class="pz-row-inline"><span class="pz-badge" id="pz_prompt_badge"></span></div>
         <textarea class="text_pole pz-prompt" id="pz_prompt_text" rows="11"></textarea>
-        <div class="pz-note">언어 조합마다 따로 저장돼요. 예를 들어 <b>중국어 → 한국어</b>와 <b>영어 → 한국어</b>에 서로 다른 프롬프트를 넣을 수 있어요. 조합 전용 프롬프트가 없으면 <b>모든 언어 (공통) → 그 보는 언어</b> 프롬프트를, 그것도 없으면 기본값을 써요. 이야기 언어가 “자동 감지”면 공통 프롬프트를 써요. 칸을 비우면 다음 단계로 돌아가요.</div>
+        <div class="pz-note">언어 조합마다 따로 저장돼요. 예를 들어 <b>중국어 → 한국어</b>와 <b>영어 → 한국어</b>에 서로 다른 프롬프트를 넣을 수 있어요. 조합 전용 프롬프트가 없으면 <b>모든 언어 (공통) → 그 보는 언어</b> 프롬프트를, 그것도 없으면 기본값을 써요. 이야기 언어가 “자동 감지”면 메시지마다 언어를 보고 맞는 조합 칸을 골라요(알 수 없으면 공통). 칸을 비우면 다음 단계로 돌아가요.</div>
         <div class="pz-sub">넣을 수 있는 변수 <span class="pz-sub-hint">· 모두 선택, 누르면 커서 자리에 들어가요</span></div>
         <div class="pz-vars">${PROMPT_VARS.map(v => `
           <button class="pz-var" data-var="${v.name}" title="${esc(v.desc)}"><code>{{${v.name}}}</code><span>${esc(v.label)}</span></button>`).join('')}
@@ -320,6 +321,7 @@ export function mountSettings() {
     $('#extensions_settings2').append(html());
     syncForm();
     promptToCurrent();
+    hooks.onSettingsChanged = () => { syncForm(); promptToCurrent(); };
     fillProfiles();
     refreshPanel();
     const root = $('#pz_settings');
