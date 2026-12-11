@@ -5,7 +5,7 @@ import { segmentize, parseJsonObject, tidy, packScan } from '../lib/segment.js';
 import { isInLanguage, detectLanguage, proseOnly } from '../lib/lang.js';
 import { callModel, listProfiles } from '../lib/api.js';
 import { cacheCount, cacheClear } from '../lib/cache.js';
-import { ctx, S, save, esc, hooks, bookOwner, getBook, buildMessages, forEachExtra, storageStats } from './core.js';
+import { ctx, S, save, esc, hooks, bookOwner, getBook, buildMessages, forEachExtra, storageStats, isOurs } from './core.js';
 import { refreshButtons, decorateAll, rerender, translateChat } from './chat.js';
 
 const langLabel = (l) => (l === 'Auto' ? '자동 감지' : LANG_LABEL[l] || l);
@@ -58,7 +58,9 @@ function html() {
         <div class="pz-dial" id="pz_dial">${[1, 2, 3, 4, 5].map(n => `<button data-n="${n}">${NUANCE[n].label}</button>`).join('')}</div>
         ${tog('contextOn', '앞 번역 참고하기', '앞 메시지들의 원문·번역을 함께 보내 말투·호칭을 일관되게 유지해요')}
         <label class="pz-field pz-inline-field"><span>참고할 메시지 수</span><input class="text_pole" type="number" min="1" max="10" data-k="contextCount" data-type="number"></label>
-        ${tog('notes', '역주 달기', '낯선 용어·말장난·고사처럼 찾아봐야 알 말에만, 그 문단 바로 아래에 작게 붙여요. 화면에만 보이고 대화 모델에는 가지 않아요')}
+        ${tog('notes', '역주 달기', '낯선 용어·말장난·고사·옛 직함이나 복식처럼 찾아봐야 알 말에 붙여요. 화면에만 보이고 대화 모델에는 가지 않아요')}
+        <div class="pz-sub">역주 위치</div>
+        ${seg('notePlace', 'pz_noteplace', [['end', '메시지 끝에 모아 보기', 'fa-list-ol'], ['line', '그 문단 바로 아래', 'fa-arrow-turn-down']])}
         <label class="pz-field"><span>번역하지 않을 단어 <small>(쉼표나 줄바꿈으로 구분)</small></span>
           <textarea class="text_pole" rows="2" data-k="keepWords" placeholder="예: Orion, Lumen, ♡"></textarea></label>
         <label class="pz-field"><span>항상 지킬 요청</span>
@@ -340,6 +342,7 @@ export function mountSettings() {
         if (k === 'viewLang' || k === 'storyLang') promptToCurrent();
         if (k === 'enabled' || k === 'btnPlace' || k.startsWith('btns.')) refreshButtons();
         if (k === 'enabled') decorateAll();
+        if (k === 'notePlace') ctx().chat.forEach((m, i) => { if (isOurs(m)) rerender(i); });
     });
     $('#pz_dial').on('click', 'button', function () { S().nuance = Number(this.dataset.n); save(); derived(); });
     $('#pz_swap').on('click', () => {

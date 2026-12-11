@@ -37,6 +37,7 @@ export const DEFAULTS = Object.freeze({
     readerNotes: '',
     scanPrompt: '',
     notes: true,                // translator's notes (역주) under the lines that need them
+    notePlace: 'end',           // 'end': numbered across the message and listed at its end; 'line': under each line
     // reading
     tapOriginal: true,
     origMode: 'below',          // below | bubble | replace

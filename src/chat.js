@@ -3,7 +3,7 @@
 
 import { segmentize, assemble, extractBodies, diffWords, plain, tokenize, repairEdit, parseNumbered, tidy, batches } from '../lib/segment.js';
 import { NUANCE, buildMergeSystem, buildMergeUser } from '../lib/prompt.js';
-import { withoutNotes } from '../lib/notes.js';
+import { withoutNotes, gatherFootnotes } from '../lib/notes.js';
 import { callModel } from '../lib/api.js';
 import {
     ctx, S, esc, jobs, hooks, isOurs, isForeign, isStale, prismOf, versionsOf, currentBodies,
@@ -27,6 +27,7 @@ export function decorate(id) {
     el.toggleClass('pz-has-alt', (prismOf(m)?.alt?.length || 0) > 0);
     el.toggleClass('pz-busy', jobs.has(Number(id)));
     if (!el.find('.pz-btn').length) placeButtons(el);
+    if (S().notePlace !== 'line' && isOurs(m) && !el.hasClass('pz-orig-view')) gatherFootnotes(el.find('.mes_text')[0]);
 }
 export function decorateAll() { $('#chat .mes').each((_, e) => decorate(Number(e.getAttribute('mesid')))); }
 
@@ -183,7 +184,7 @@ const norm = (t) => String(t ?? '').replace(/["“”「」『』'‘’*_~`]/g,
 /** Which slots of the message are shown inside this block. */
 function slotsOfBlock(m, block) {
     const clone = block.cloneNode(true);
-    clone.querySelectorAll('.pz-orig, .pz-acts').forEach(e => e.remove());
+    clone.querySelectorAll('.pz-orig, .pz-acts, .pz-footnotes, sup.pz-fn').forEach(e => e.remove());
     const shown = norm(clone.textContent);
     const seg = segmentize(m.mes);
     const now = currentBodies(m, seg);
@@ -304,6 +305,7 @@ function onTextTap(ev) {
         return;
     }
     if (t.closest('.pz-orig')) { t.closest('.pz-orig').remove(); return; }
+    if (t.closest('.pz-footnotes')) return;
     if (t.closest('a, button, img, video, audio, input, textarea, select, summary, details, code, pre, .pz-progress, .mes_reasoning_details')) return;
     if (String(window.getSelection?.() || '').length) return; // the user is selecting text
     const mesNode = t.closest('.mes');
