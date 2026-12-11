@@ -111,3 +111,18 @@ assert.ok(lintPrompt('예시\n\n역주:\n[1] 分梨는 分离와 발음이 같�
 assert.ok(lint.some(m => m.includes('자리 표시')), 'source placeholder');
 assert.deepEqual(lintPrompt('Translate into {{target_lang}}.\n{{nuance}}'), []);
 console.log('lint tests passed');
+
+// Style prompts per language pair, with the shared prompt and the defaults behind it.
+import { pairKey, promptSource, promptFor, LANG_DEFAULTS, DEFAULT_PROMPT } from '../lib/prompt.js';
+assert.equal(pairKey('Chinese (Simplified)', 'Korean'), 'Chinese (Simplified)>Korean');
+assert.equal(pairKey('Auto', 'Korean'), 'Korean');
+assert.equal(pairKey('*', 'Korean'), 'Korean');
+const lp = { settings: { langPrompts: { 'Chinese (Simplified)>Korean': 'ZH-KO', Korean: 'KO-ALL' } } };
+assert.deepEqual(promptSource(lp.settings, 'Korean', 'Chinese (Simplified)'), { text: 'ZH-KO', from: 'pair' });
+assert.deepEqual(promptSource(lp.settings, 'Korean', 'English'), { text: 'KO-ALL', from: 'lang' });
+assert.deepEqual(promptSource(lp.settings, 'Korean', 'Auto'), { text: 'KO-ALL', from: 'lang' });
+assert.equal(promptFor({ langPrompts: {} }, 'Korean', 'English'), LANG_DEFAULTS.Korean);
+assert.equal(promptFor({ langPrompts: {} }, 'French', 'English'), DEFAULT_PROMPT);
+assert.ok(buildSystem({ settings: lp.settings, sourceLang: 'Chinese (Simplified)', targetLang: 'Korean', nuance: 3, text: '' }).startsWith('ZH-KO'));
+assert.ok(buildSystem({ settings: lp.settings, sourceLang: 'English', targetLang: 'Korean', nuance: 3, text: '' }).startsWith('KO-ALL'));
+console.log('pair prompt tests passed');

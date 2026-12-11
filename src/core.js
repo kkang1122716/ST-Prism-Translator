@@ -216,7 +216,7 @@ export const notesOn = () => S().notes !== false;
 
 function cacheKey(from, to, nuance, body, notes = notesOn()) {
     const s = S();
-    return hash(`${from}|${to}|${nuance}|${notes ? 'n' : ''}|${hash(promptFor(s, to))}|${instructionTag(body)}|${body}`);
+    return hash(`${from}|${to}|${nuance}|${notes ? 'n' : ''}|${hash(promptFor(s, to, from))}|${instructionTag(body)}|${body}`);
 }
 
 export async function rememberBodies(from, to, nuance, sources, bodies, notes = notesOn()) {

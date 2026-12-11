@@ -1,6 +1,6 @@
 // Settings drawer, the voice & glossary manager and the prompt preview.
 
-import { LANGS, LANG_LABEL, NUANCE, DEFAULT_PROMPT, LANG_DEFAULTS, buildScanSystem, PROMPT_VARS, lintPrompt, TASK_RULES, formatRules, NOTES_RULES, buildUser } from '../lib/prompt.js';
+import { LANGS, LANG_LABEL, NUANCE, buildScanSystem, PROMPT_VARS, lintPrompt, TASK_RULES, formatRules, NOTES_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
 import { segmentize, parseJsonObject, tidy } from '../lib/segment.js';
 import { isInLanguage } from '../lib/lang.js';
 import { callModel, listProfiles } from '../lib/api.js';
@@ -124,9 +124,14 @@ function html() {
         <div class="pz-note" id="pz_pm_note"></div>
 
         <div class="pz-sub">내 문체 프롬프트 <span class="pz-sub-hint">· 여기만 고치면 돼요</span></div>
-        <div class="pz-row-inline"><select class="text_pole" id="pz_prompt_lang">${langOptions(false)}</select><span class="pz-badge" id="pz_prompt_badge"></span></div>
+        <div class="pz-langs">
+          <label class="pz-field"><span>이야기 언어</span><select class="text_pole" id="pz_prompt_src"><option value="*">모든 언어 (공통)</option>${langOptions(false)}</select></label>
+          <i class="fa-solid fa-arrow-right pz-langs-arrow"></i>
+          <label class="pz-field"><span>보는 언어</span><select class="text_pole" id="pz_prompt_lang">${langOptions(false)}</select></label>
+        </div>
+        <div class="pz-row-inline"><span class="pz-badge" id="pz_prompt_badge"></span></div>
         <textarea class="text_pole pz-prompt" id="pz_prompt_text" rows="11"></textarea>
-        <div class="pz-note">고르는 언어는 <b>보는 언어</b>예요. 그 언어로 번역할 때마다 이 프롬프트가 쓰여요(이야기 언어가 달라져도 같아요). 통째로 지우고 내 글로 바꿔도 되고, 비우면 기본값으로 돌아가요.</div>
+        <div class="pz-note">언어 조합마다 따로 저장돼요. 예를 들어 <b>중국어 → 한국어</b>와 <b>영어 → 한국어</b>에 서로 다른 프롬프트를 넣을 수 있어요. 조합 전용 프롬프트가 없으면 <b>모든 언어 (공통) → 그 보는 언어</b> 프롬프트를, 그것도 없으면 기본값을 써요. 이야기 언어가 “자동 감지”면 공통 프롬프트를 써요. 칸을 비우면 다음 단계로 돌아가요.</div>
         <div class="pz-sub">넣을 수 있는 변수 <span class="pz-sub-hint">· 모두 선택, 누르면 커서 자리에 들어가요</span></div>
         <div class="pz-vars">${PROMPT_VARS.map(v => `
           <button class="pz-var" data-var="${v.name}" title="${esc(v.desc)}"><code>{{${v.name}}}</code><span>${esc(v.label)}</span></button>`).join('')}
@@ -134,7 +139,7 @@ function html() {
         <ul class="pz-var-help">${PROMPT_VARS.map(v => `<li><code>{{${v.name}}}</code> ${esc(v.desc)}</li>`).join('')}</ul>
         <div class="pz-lint" id="pz_prompt_lint"></div>
         <div class="pz-btnrow">
-          <button class="menu_button" id="pz_prompt_reset"><i class="fa-solid fa-rotate-left"></i> 기본값</button>
+          <button class="menu_button" id="pz_prompt_reset"><i class="fa-solid fa-rotate-left"></i> 이 칸 비우기</button>
           <button class="menu_button" id="pz_preview"><i class="fa-solid fa-eye"></i> 실제 전송 내용 미리보기</button>
         </div>
 
@@ -251,27 +256,48 @@ function fillProfiles() {
     sel.val(s.profileId || '');
 }
 
-function promptBadge(lang) {
-    const has = !!S().langPrompts[lang];
-    $('#pz_prompt_badge').text(has ? '직접 쓴 프롬프트' : (LANG_DEFAULTS[lang] ? '언어 전용 기본값' : '공통 기본값')).toggleClass('on', has);
-    return has;
+/** The prompt key being edited ("story>view", or the view language for the shared prompt). */
+function promptKey() {
+    return pairKey($('#pz_prompt_src').val(), $('#pz_prompt_lang').val());
+}
+
+/** What this key would use if it had no prompt of its own. */
+function inheritedPrompt() {
+    const lp = { ...S().langPrompts };
+    delete lp[promptKey()];
+    const src = $('#pz_prompt_src').val();
+    return promptSource({ langPrompts: lp }, $('#pz_prompt_lang').val(), src === '*' ? null : src);
+}
+
+function promptBadge() {
+    const own = !!S().langPrompts[promptKey()];
+    const pair = $('#pz_prompt_src').val() !== '*';
+    const label = own ? (pair ? '이 조합 전용 프롬프트' : '공통 프롬프트 (직접 씀)')
+        : { lang: '공통 프롬프트를 쓰는 중', builtin: '언어 전용 기본값', default: '기본값' }[inheritedPrompt().from];
+    $('#pz_prompt_badge').text(label).toggleClass('on', own);
+    return own;
 }
 
 /** Advice under the style prompt: only for a prompt the user wrote (the defaults are known good). */
 function showPromptLint() {
-    const lang = $('#pz_prompt_lang').val();
-    const notes = S().langPrompts[lang] ? lintPrompt($('#pz_prompt_text').val()) : [];
+    const notes = S().langPrompts[promptKey()] ? lintPrompt($('#pz_prompt_text').val()) : [];
     $('#pz_prompt_lint').html(notes.map(n => `<div class="pz-note ${n.level === 'warn' ? 'warn' : ''}"><i class="fa-solid ${n.level === 'warn' ? 'fa-triangle-exclamation' : 'fa-circle-info'}"></i> ${esc(n.msg)}</div>`).join(''));
 }
 
 function loadPrompt() {
-    const s = S();
-    const lang = $('#pz_prompt_lang').val();
-    const custom = s.langPrompts[lang];
+    const custom = S().langPrompts[promptKey()];
     const has = typeof custom === 'string' && !!custom.trim();
-    $('#pz_prompt_text').val(has ? custom : (LANG_DEFAULTS[lang] ?? DEFAULT_PROMPT));
-    promptBadge(lang);
+    $('#pz_prompt_text').val(has ? custom : inheritedPrompt().text);
+    promptBadge();
     showPromptLint();
+}
+
+/** Point the prompt editor at the languages in use. */
+function promptToCurrent() {
+    const s = S();
+    $('#pz_prompt_src').val(s.storyLang === 'Auto' ? '*' : s.storyLang);
+    $('#pz_prompt_lang').val(s.viewLang);
+    loadPrompt();
 }
 
 async function refreshStore() {
@@ -292,9 +318,8 @@ export function refreshPanel() {
 
 export function mountSettings() {
     $('#extensions_settings2').append(html());
-    $('#pz_prompt_lang').val(S().viewLang);
     syncForm();
-    loadPrompt();
+    promptToCurrent();
     fillProfiles();
     refreshPanel();
     const root = $('#pz_settings');
@@ -310,7 +335,7 @@ export function mountSettings() {
         save();
         derived();
         const k = this.dataset.k;
-        if (k === 'viewLang') { $('#pz_prompt_lang').val(v); loadPrompt(); }
+        if (k === 'viewLang' || k === 'storyLang') promptToCurrent();
         if (k === 'enabled' || k === 'btnPlace' || k.startsWith('btns.')) refreshButtons();
         if (k === 'enabled') decorateAll();
     });
@@ -319,7 +344,7 @@ export function mountSettings() {
         const s = S();
         if (s.storyLang === 'Auto') { toastr.info('이야기 언어가 “자동 감지”면 바꿀 수 없어요.', 'Prism'); return; }
         [s.storyLang, s.viewLang] = [s.viewLang, s.storyLang];
-        save(); syncForm(); $('#pz_prompt_lang').val(s.viewLang); loadPrompt();
+        save(); syncForm(); promptToCurrent();
     });
     root.on('toggle', 'details.pz-card', function () {
         if (this.open && this.dataset.card === 'model') fillProfiles();
@@ -343,13 +368,12 @@ export function mountSettings() {
         } catch (e) { toastr.error(String(e.message || e), '연결 실패'); } finally { btn.prop('disabled', false); }
     });
 
-    $('#pz_prompt_lang').on('change', loadPrompt);
+    $('#pz_prompt_src, #pz_prompt_lang').on('change', loadPrompt);
     $('#pz_prompt_text').on('input', function () {
-        const lang = $('#pz_prompt_lang').val();
-        const base = LANG_DEFAULTS[lang] ?? DEFAULT_PROMPT;
-        if (!this.value.trim() || this.value === base) delete S().langPrompts[lang]; else S().langPrompts[lang] = this.value;
+        const key = promptKey();
+        if (!this.value.trim() || this.value === inheritedPrompt().text) delete S().langPrompts[key]; else S().langPrompts[key] = this.value;
         save();
-        promptBadge(lang);
+        promptBadge();
         showPromptLint();
     });
     $('#pz_settings .pz-vars').on('click', '.pz-var', function () {
@@ -360,7 +384,7 @@ export function mountSettings() {
         box.setRangeText(token, start, box.selectionEnd ?? start, 'end');
         box.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    $('#pz_prompt_reset').on('click', () => { delete S().langPrompts[$('#pz_prompt_lang').val()]; save(); loadPrompt(); });
+    $('#pz_prompt_reset').on('click', () => { delete S().langPrompts[promptKey()]; save(); loadPrompt(); });
     $('#pz_preview').on('click', openPreview);
 
     $('#pz_book_open').on('click', openBook);

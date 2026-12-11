@@ -245,3 +245,4 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
 .pz-order-mine { color: var(--pz-accent); }
 .pz-fixed-text { margin: 0; padding: 8px 10px; white-space: pre-wrap; word-break: break-word; font-size: .76em; max-height: 30vh; overflow-y: auto; background: var(--pz-soft); border-radius: 8px; }
 #pz_chat_all.pz-running { outline: 2px solid var(--pz-accent); }
+.pz-langs-arrow { align-self: center; padding-top: 18px; opacity: .6; }
