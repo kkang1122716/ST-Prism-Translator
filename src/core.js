@@ -9,8 +9,8 @@
 //   p = 1 when only some paragraphs were translated.
 // - A line-level cache in IndexedDB (lib/cache.js) avoids paying twice for the same line.
 
-import { hash, segmentize, assemble, extractBodies, numbered, parseNumbered, tidy, batches, suspicious } from '../lib/segment.js';
-import { buildSystem, buildUser, presetMessages, promptFor } from '../lib/prompt.js';
+import { hash, segmentize, assemble, extractBodies, numbered, parseNumbered, tidy, batches, suspicious, acceptLine } from '../lib/segment.js';
+import { buildSystem, buildUser, presetMessages, promptFor, splitWords } from '../lib/prompt.js';
 import { callModel, cancelledError } from '../lib/api.js';
 import { isInLanguage } from '../lib/lang.js';
 import { cacheGet, cacheSet } from '../lib/cache.js';
@@ -117,7 +117,27 @@ export function getBook(create = false) {
 
 /* ---------------- message state ---------------- */
 
-export const jobs = new Map(); // mesId -> AbortController
+/** mesId -> AbortController of the running translation (ctrl.source = the text it translates). */
+export const jobs = new Map();
+
+/** Abort reasons that need no "cancelled" message: the work was replaced or its chat closed. */
+export const QUIET_ABORT = new Set(['superseded', 'chat-changed']);
+
+/** Cancel the translation running on a message, if any. */
+export function cancelMessage(id, reason = 'user') {
+    const job = jobs.get(Number(id));
+    if (!job) return false;
+    job.abort(reason);
+    jobs.delete(Number(id));
+    // A replaced run hands its progress bar to the new run; after a chat switch the DOM is gone.
+    if (!QUIET_ABORT.has(reason)) hooks.onIdle?.(Number(id));
+    return true;
+}
+
+/** Cancel every running translation (chat switch, "stop all"). */
+export function cancelAll(reason = 'user') {
+    for (const id of [...jobs.keys()]) cancelMessage(id, reason);
+}
 
 /** Prism's marker, only if it still belongs to the message's current text. */
 export function prismOf(m) {
@@ -172,9 +192,25 @@ export function dropTranslation(m) {
 
 /* ---------------- request building ---------------- */
 
+/**
+ * Hash of the instructions that can change how this line is translated: glossary terms it
+ * mentions, the character voices, words to keep and reader requests. Part of the cache key,
+ * so editing the book or those fields is not hidden by cached lines.
+ */
+function instructionTag(body) {
+    const s = S();
+    const low = String(body).toLowerCase();
+    const has = (w) => { const n = String(w || '').trim().toLowerCase(); return !!n && low.includes(n); };
+    const b = s.useBook !== false ? getBook() : null;
+    const terms = (b?.glossary || []).filter(g => g.src && g.dst && has(g.src)).map(g => `${g.src.trim()}=${g.dst.trim()}`);
+    const voices = (b?.voices || []).filter(v => v.name).map(v => `${v.name}:${v.style || ''}:${v.words || ''}`);
+    const keep = splitWords(s.keepWords).filter(has);
+    return hash([terms.join('\n'), voices.join('\n'), keep.join('\n'), String(s.readerNotes || '').trim()].join('\u0001'));
+}
+
 function cacheKey(from, to, nuance, body) {
     const s = S();
-    return hash(`${from}|${to}|${nuance}|${hash(promptFor(s, to))}|${body}`);
+    return hash(`${from}|${to}|${nuance}|${hash(promptFor(s, to))}|${instructionTag(body)}|${body}`);
 }
 
 export async function rememberBodies(from, to, nuance, sources, bodies) {
@@ -268,7 +304,9 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
             if (!map.size) refusal = reply;
             list.forEach((k, j) => {
                 const v = map.get(j + 1);
-                if (v && !suspicious(bodies[k], v)) out[k] = v;
+                // Lines that lost a {{macro}} or an HTML tag are retried once, then left as the source.
+                const ok = v && !suspicious(bodies[k], v) ? acceptLine(bodies[k], v) : null;
+                if (ok) out[k] = ok;
             });
         };
         await ask(idx);
@@ -298,19 +336,22 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
     const s = S();
     const m = c.chat[id];
     if (!m || m.is_system || !String(m.mes || '').trim()) return false;
-    if (jobs.has(id)) { jobs.get(id).abort(); return false; }
+    // A newer request replaces the running one (to cancel, use cancelMessage).
+    cancelMessage(id, 'superseded');
 
     const source = m.mes;
     const used = Number(nuance) || Number(s.nuance) || 3;
     const ctrl = new AbortController();
+    ctrl.source = source;
     jobs.set(id, ctrl);
+    const mine = () => jobs.get(id) === ctrl;
     hooks.onBusy?.(id);
     try {
         const res = await translateSlots(source, {
             from: s.storyLang, to: s.viewLang, nuance: used, speaker: m.name, mesId: id, signal: ctrl.signal,
             onStep: (d, t) => hooks.onProgress?.(id, d, t), only, fresh: redo,
         });
-        if (c.chat[id] !== m || m.mes !== source) return false; // changed meanwhile
+        if (!mine() || c.chat[id] !== m || m.mes !== source) return false; // replaced or changed meanwhile
         if (!res.seg.slots.length || res.out.every(x => !x)) {
             if (!quiet) {
                 if (res.same) toastr.info('이미 보는 언어로 쓰여 있어서 번역하지 않았어요.', 'Prism');
@@ -324,17 +365,36 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
         const partial = !!only && (!isOurs(m) || !!prismOf(m)?.p);
         storeTranslation(m, assemble(res.seg, merged), { n: used, keepPrev: redo || (!!only && isOurs(m)), partial });
         hooks.onDone?.(id);
-        await c.saveChat();
+        await saveChatSoon();
         if (res.missing) toastr.warning(`${res.missing}개 문단은 번역 결과가 없어 원문을 그대로 두었어요.`, 'Prism');
         return true;
     } catch (e) {
-        if (e?.name === 'AbortError') { if (!quiet) toastr.info('번역을 취소했어요.', 'Prism'); }
-        else { console.error('[Prism]', e); toastr.error(String(e.message || e), 'Prism 번역 실패'); }
+        if (e?.name === 'AbortError') {
+            if (!quiet && !QUIET_ABORT.has(ctrl.signal.reason)) toastr.info('번역을 취소했어요.', 'Prism');
+        } else if (!ctrl.signal.aborted) { console.error('[Prism]', e); toastr.error(String(e.message || e), 'Prism 번역 실패'); }
         return false;
     } finally {
-        jobs.delete(id);
-        hooks.onIdle?.(id);
+        // Only clean up if this run still owns the slot: a newer run (or a new chat) may own it now.
+        if (mine()) { jobs.delete(id); hooks.onIdle?.(id); }
     }
+}
+
+/* ---------------- saving ---------------- */
+
+let saving = null;
+let saveAgain = false;
+/**
+ * Save the chat, folding bursts into as few saves as possible: while a save runs, further
+ * requests just ask for one more save after it. Used when many messages finish at once.
+ */
+export function saveChatSoon() {
+    if (saving) { saveAgain = true; return saving; }
+    saving = (async () => {
+        try {
+            do { saveAgain = false; await ctx().saveChat(); } while (saveAgain);
+        } finally { saving = null; }
+    })();
+    return saving;
 }
 
 /** UI callbacks, filled in by the chat UI module. */

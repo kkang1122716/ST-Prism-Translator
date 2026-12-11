@@ -7,6 +7,7 @@ import { callModel } from '../lib/api.js';
 import {
     ctx, S, esc, jobs, hooks, isOurs, isForeign, isStale, prismOf, versionsOf, currentBodies,
     storeTranslation, dropTranslation, translateMessage, translateSlots, rememberBodies, withSlot,
+    cancelMessage, cancelAll,
 } from './core.js';
 
 /* ------------------------------------------------------------------ */
@@ -93,7 +94,7 @@ async function onButton(ev) {
     if (!m) return;
     closeFloating();
     if (act === 'tr') {
-        if (jobs.has(id)) jobs.get(id).abort();
+        if (jobs.has(id)) cancelMessage(id);
         else if (prismOf(m)?.p) translateMessage(id);              // finish a partial translation
         else if (isOurs(m) || isForeign(m)) toggleOriginal(id);
         else translateMessage(id);
@@ -300,7 +301,8 @@ export async function openVersions(id) {
     const m = c.chat[id];
     if (!isOurs(m)) { toastr.info('Prism으로 번역한 메시지에서 쓸 수 있어요.', 'Prism'); return; }
 
-    const seg = segmentize(m.mes);
+    const source = m.mes;
+    const seg = segmentize(source);
     const st = { chosen: null, ai: null, showSame: false, editing: new Map(), busy: false, newNuance: S().nuance };
     let versions = [];
     const load = () => {
@@ -400,7 +402,7 @@ export async function openVersions(id) {
     for (const [k, before] of st.editing) st.chosen[k] = repairEdit(before, st.chosen[k]);
 
     const msg = c.chat[id];
-    if (!isOurs(msg)) return;
+    if (!isOurs(msg) || msg.mes !== source) { toastr.warning('그 사이 메시지가 바뀌어서 적용하지 않았어요.', 'Prism'); return; }
     const final = assemble(seg, st.chosen);
     const s = S();
     const p = prismOf(msg);
@@ -542,16 +544,33 @@ export async function translateInput() {
     }
 }
 
+let bulk = null; // { ids, stopped } while "translate all" runs
+
+/** Translate every untranslated message on screen. Called again while running, it stops them all. */
 export async function translateChat() {
+    if (bulk) {
+        bulk.stopped = true;
+        for (const i of bulk.ids) cancelMessage(i);
+        toastr.info('전체 번역을 멈췄어요.', 'Prism');
+        return;
+    }
     const c = ctx();
     const s = S();
     const ids = c.chat.map((_, i) => i).filter(i => {
         const m = c.chat[i];
-        return !m.is_system && (s.translateUser || !m.is_user) && !m.extra?.display_text && mesEl(i).length;
+        return !m.is_system && (s.translateUser || !m.is_user) && !m.extra?.display_text && !jobs.has(i) && mesEl(i).length;
     });
     if (!ids.length) { toastr.info('번역할 메시지가 없어요.', 'Prism'); return; }
-    toastr.info(`${ids.length}개 메시지를 번역할게요.`, 'Prism');
-    await Promise.all(ids.map(i => translateMessage(i, { quiet: true })));
+    const run = bulk = { ids, stopped: false };
+    $('#pz_chat_all').addClass('pz-running');
+    toastr.info(`${ids.length}개 메시지를 번역할게요. 버튼을 한 번 더 누르면 멈춰요.`, 'Prism');
+    try {
+        const done = await Promise.all(ids.map(i => translateMessage(i, { quiet: true })));
+        if (!run.stopped) toastr.success(`${ids.length}개 중 ${done.filter(Boolean).length}개를 번역했어요.`, 'Prism');
+    } finally {
+        bulk = null;
+        $('#pz_chat_all').removeClass('pz-running');
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -574,7 +593,13 @@ function onRendered(id, type) {
     if (isOurs(m) || isForeign(m)) return;          // never touch an existing translation
     if (isStale(m)) {                                // Prism's translation of an older text
         if (!m.extra.display_text) { delete m.extra.prism; }
-        else if (!S().retranslateOnEdit) { dropTranslation(m); rerender(id); return; }
+        else {
+            // Never leave an old translation on screen next to a changed source (e.g. after "continue").
+            const s = S();
+            if (s.enabled && s.retranslateOnEdit && (!m.is_user || s.translateUser)) translateMessage(id, { quiet: true });
+            else { dropTranslation(m); rerender(id); }
+            return;
+        }
     }
     if (wantsAuto(m, type)) translateMessage(id, { quiet: true });
 }
@@ -583,6 +608,14 @@ function onUpdated(id) {
     id = Number(id);
     const m = ctx().chat[id];
     if (!m) return;
+    const job = jobs.get(id);
+    if (job && job.source !== m.mes) {               // edited while its translation was running
+        const s = S();
+        if (isStale(m)) { dropTranslation(m); rerender(id); }
+        if (s.enabled && s.retranslateOnEdit && (!m.is_user || s.translateUser)) translateMessage(id, { quiet: true });
+        else cancelMessage(id);
+        return;
+    }
     if (isOurs(m)) { rerender(id); return; }        // ST re-rendered the source after an edit
     if (!isStale(m)) { decorate(id); return; }      // untranslated, or another extension's
     dropTranslation(m);
@@ -610,7 +643,7 @@ export function registerChat() {
     eventSource.on(E.MESSAGE_SWIPED, (id) => setTimeout(() => decorate(Number(id)), 0));
     eventSource.on(E.MORE_MESSAGES_LOADED, () => decorateAll());
     eventSource.on(E.CHAT_CHANGED, () => {
-        for (const j of jobs.values()) j.abort();
+        cancelAll('chat-changed');
         closeFloating();
         setTimeout(decorateAll, 0);
     });

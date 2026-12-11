@@ -79,6 +79,15 @@ assert.equal(repairEdit('Say {{user}} *hi*', 'Say *hello'), '{{user}}Say *hello*
 assert.equal(repairEdit('**bold** text', '**bold text'), '**bold text**');
 assert.equal(repairEdit('a', 'line one\nline two'), 'line one line two');
 assert.deepEqual(tokenize('a <i>b</i>').map(p => p.token || p.text), ['a ', '<i>', 'b', '</i>']);
+import { acceptLine, closeMarkers } from '../lib/segment.js';
+assert.equal(acceptLine('*She smiles.* "Hi, {{user}}."', '*그녀가 웃는다.* "안녕, {{user}}."'), '*그녀가 웃는다.* "안녕, {{user}}."');
+assert.equal(acceptLine('*She smiles.* "Hi, {{user}}."', '*그녀가 웃는다.* "안녕, 유저."'), null, 'dropped macro');
+assert.equal(acceptLine('<span class="a">Run!</span> he said.', '뛰어! 그가 말했다.'), null, 'dropped tag');
+assert.equal(acceptLine('<span title="Run">Run!</span>', '<span title="달려">뛰어!</span>'), '<span title="달려">뛰어!</span>', 'translated attribute ok');
+assert.equal(acceptLine('**Stop it.**', '**그만해.'), '**그만해.**', 'pair closed');
+assert.equal(acceptLine('a', 'line one\nline two'), 'line one line two');
+assert.equal(acceptLine('a', '   '), null);
+assert.equal(closeMarkers('`x`', '`y'), '`y`');
 console.log('repair tests passed');
 
 const custom = buildSystem({ settings: { langPrompts: { Korean: 'MY STYLE' } }, sourceLang: 'English', targetLang: 'Korean', nuance: 3, text: 'x' });
