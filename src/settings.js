@@ -1,7 +1,7 @@
 // Settings drawer, the voice & glossary manager and the prompt preview.
 
 import { LANGS, LANG_LABEL, NUANCE, buildScanSystem, PROMPT_VARS, lintPrompt, TASK_RULES, formatRules, NOTES_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
-import { segmentize, parseJsonObject, tidy } from '../lib/segment.js';
+import { segmentize, parseJsonObject, tidy, packScan } from '../lib/segment.js';
 import { isInLanguage } from '../lib/lang.js';
 import { callModel, listProfiles } from '../lib/api.js';
 import { cacheCount, cacheClear } from '../lib/cache.js';
@@ -455,6 +455,15 @@ async function worldEntries(name) {
         .map(e => ({ uid: String(e.uid), title: e.comment || (e.key || []).join(', ') || `#${e.uid}`, content: e.content }));
 }
 
+/** How much one collecting request reads. Longer material goes in several requests. */
+const SCAN_CHUNK = 30000;
+
+/**
+ * The chosen sources as pieces (one card, one world-info entry, the recent chat), packed
+ * into requests of at most SCAN_CHUNK characters. Nothing is cut off: a source that does
+ * not fit goes into the next request, so every character and entry gets read.
+ * @returns {Promise<string[]>}
+ */
 async function scanMaterial() {
     const c = ctx();
     const s = S();
@@ -469,7 +478,7 @@ async function scanMaterial() {
         } else if (c.characters?.[c.characterId]) chars = [c.characters[c.characterId]];
         for (const ch of chars) {
             const body = [ch.description, ch.personality, ch.scenario, ch.first_mes, ch.mes_example].map(sub).filter(x => x.trim()).join('\n\n');
-            if (body) parts.push(`### Character card: ${ch.name}\n${body.slice(0, 10000)}`);
+            if (body) parts.push(`### Character card: ${ch.name}\n${body}`);
         }
     }
     if (sc.world) {
@@ -479,15 +488,16 @@ async function scanMaterial() {
                 const picked = new Set(sc.worldPicked?.[name] || []);
                 entries = entries.filter(e => picked.has(e.uid));
             }
-            if (entries.length) parts.push(`### World info: ${name}\n` + entries.map(e => `[${e.title}]\n${sub(e.content)}`).join('\n\n'));
+            for (const e of entries) parts.push(`### World info: ${name}\n[${e.title}]\n${sub(e.content)}`);
         }
     }
     if (sc.chat && Number(sc.chatCount) > 0) {
         const recent = c.chat.filter(m => !m.is_system && m.mes).slice(-Number(sc.chatCount)).map(m => `${m.name}: ${m.mes}`).join('\n\n');
         if (recent) parts.push(`### Recent story\n${recent.slice(-15000)}`);
     }
-    return parts.join('\n\n').slice(0, 45000);
+    return packScan(parts, SCAN_CHUNK);
 }
+
 
 function mergeBook(book, data, overwrite) {
     let added = 0, updated = 0;
@@ -513,18 +523,23 @@ async function runScan() {
     const s = S();
     if (!bookOwner()) { toastr.info('캐릭터 채팅에서 쓸 수 있어요.', 'Prism'); return false; }
     if (!s.scan.chat && !s.scan.card && !s.scan.world) { toastr.info('수집할 출처를 하나 이상 골라 주세요.', 'Prism'); return false; }
-    const material = await scanMaterial();
-    if (!material.trim()) { toastr.info('고른 출처에 읽을 내용이 없어요.', 'Prism'); return false; }
-    try {
-        const reply = await callModel(s, [{ role: 'system', content: buildScanSystem(s.viewLang) }, { role: 'user', content: material }], { maxTokens: Math.max(3000, Number(s.maxTokens) || 0) });
-        const { added } = mergeBook(getBook(true), parseJsonObject(reply), false);
-        save();
-        toastr.success(`새 항목 ${added}개를 모았어요.`, 'Prism');
-        return true;
-    } catch (e) {
-        toastr.error(String(e.message || e), '수집 실패');
-        return false;
+    const chunks = await scanMaterial();
+    if (!chunks.length) { toastr.info('고른 출처에 읽을 내용이 없어요.', 'Prism'); return false; }
+    let added = 0, failed = 0, lastError = '';
+    for (let i = 0; i < chunks.length; i++) {
+        if (chunks.length > 1) toastr.info(`${i + 1} / ${chunks.length} 읽는 중…`, 'Prism', { timeOut: 2500 });
+        try {
+            const reply = await callModel(s, [{ role: 'system', content: buildScanSystem(s.viewLang) }, { role: 'user', content: chunks[i] }], { maxTokens: Math.max(8000, Number(s.maxTokens) || 0) });
+            added += mergeBook(getBook(true), parseJsonObject(reply), false).added;
+            save();
+        } catch (e) {
+            failed++;
+            lastError = String(e.message || e);
+        }
     }
+    if (failed === chunks.length) { toastr.error(lastError, '수집 실패'); return false; }
+    toastr.success(`새 항목 ${added}개를 모았어요.` + (failed ? ` (${chunks.length}번 중 ${failed}번은 실패: ${lastError})` : ''), 'Prism');
+    return true;
 }
 
 async function openBook() {

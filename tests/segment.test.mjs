@@ -151,3 +151,17 @@ console.log('pair prompt tests passed');
 }
 console.log('html page tests passed');
 assert.ok(acceptLine(`<p class="a" >Hi</p>`, `<p class='a'>안녕</p>`), 'quote style and spacing do not matter');
+
+// Collecting voices reads every source: long material goes in several requests, nothing is cut.
+import { packScan } from '../lib/segment.js';
+{
+    const parts = Array.from({ length: 10 }, (_, i) => `### World info: cast\n[Person ${i}]\n` + 'x'.repeat(9000));
+    const chunks = packScan(parts, 30000);
+    assert.equal(chunks.length, 4);
+    assert.ok(chunks.every(c => c.length <= 30000));
+    for (let i = 0; i < 10; i++) assert.ok(chunks.some(c => c.includes(`[Person ${i}]`)), `person ${i} is read`);
+    const long = packScan(['a'.repeat(70000)], 30000);
+    assert.deepEqual(long.map(c => c.length), [30000, 30000, 10000]);
+    assert.deepEqual(packScan([], 30000), []);
+}
+console.log('scan packing tests passed');
