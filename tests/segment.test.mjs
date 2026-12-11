@@ -219,3 +219,19 @@ import { recordKeys } from '../lib/segment.js';
     assert.ok(acceptLine('<v n="王老" e="irritated">“说了多少回！”</v>', '<v n="王老" e="irritated">“몇 번을!”</v>'));
 }
 console.log('card markup tests passed');
+
+// One glossary row can hold several spellings; rows with the same rendering can be joined.
+import { termSources, compactGlossary } from '../lib/prompt.js';
+{
+    assert.deepEqual(termSources({ src: '陈宫, Chen Gong、 公台' }), ['陈宫', 'Chen Gong', '公台']);
+    const { glossary, merged } = compactGlossary([
+        { src: 'Lü Bu', dst: '여포' }, { src: 'Cao Cao', dst: '조조' }, { src: 'Lu Bu', dst: '여포' }, { src: '吕布', dst: '여포' }, { src: 'Fengxian', dst: '봉선' },
+    ]);
+    assert.equal(merged, 2);
+    assert.deepEqual(glossary, [{ src: 'Lü Bu, Lu Bu, 吕布', dst: '여포' }, { src: 'Cao Cao', dst: '조조' }, { src: 'Fengxian', dst: '봉선' }]);
+    const book = { voices: [], glossary: [{ src: '吕布, Lü Bu', dst: '여포' }, { src: 'Cao Cao', dst: '조조' }] };
+    const sys = buildSystem({ settings: { langPrompts: {} }, sourceLang: 'Chinese (Simplified)', targetLang: 'Korean', nuance: 3, text: '吕布大笑。', book });
+    assert.ok(sys.includes('- 吕布 → 여포'), 'only the form in the text is shown');
+    assert.ok(!sys.includes('Cao Cao'));
+}
+console.log('glossary forms tests passed');

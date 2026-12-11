@@ -10,7 +10,7 @@
 // - A line-level cache in IndexedDB (lib/cache.js) avoids paying twice for the same line.
 
 import { hash, segmentize, assemble, extractBodies, numbered, parseNumbered, tidy, batches, suspicious, acceptLine } from '../lib/segment.js';
-import { buildSystem, buildUser, presetMessages, promptFor, splitWords, pairKey, LANG_LABEL } from '../lib/prompt.js';
+import { buildSystem, buildUser, presetMessages, promptFor, splitWords, pairKey, LANG_LABEL, termSources } from '../lib/prompt.js';
 import { callModel, cancelledError } from '../lib/api.js';
 import { isInLanguage, detectLanguage, sameLanguage } from '../lib/lang.js';
 import { cacheGet, cacheSet } from '../lib/cache.js';
@@ -206,7 +206,7 @@ function instructionTag(body) {
     const low = String(body).toLowerCase();
     const has = (w) => { const n = String(w || '').trim().toLowerCase(); return !!n && low.includes(n); };
     const b = s.useBook !== false ? getBook() : null;
-    const terms = (b?.glossary || []).filter(g => g.src && g.dst && has(g.src)).map(g => `${g.src.trim()}=${g.dst.trim()}`);
+    const terms = (b?.glossary || []).filter(g => g.dst).flatMap(g => termSources(g).filter(has).map(x => `${x}=${g.dst.trim()}`));
     const voices = (b?.voices || []).filter(v => v.name).map(v => `${v.name}:${v.aliases || ''}:${v.style || ''}:${v.words || ''}`);
     const keep = splitWords(s.keepWords).filter(has);
     return hash([terms.join('\n'), voices.join('\n'), keep.join('\n'), String(s.readerNotes || '').trim()].join('\u0001'));

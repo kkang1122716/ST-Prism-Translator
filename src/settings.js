@@ -1,6 +1,6 @@
 // Settings drawer, the voice & glossary manager and the prompt preview.
 
-import { LANGS, LANG_LABEL, NUANCE, buildScanSystem, SCAN_DEFAULT, SCAN_FORMAT, voiceNames, PROMPT_VARS, lintPrompt, TASK_RULES, formatRules, NOTES_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
+import { LANGS, LANG_LABEL, NUANCE, buildScanSystem, SCAN_DEFAULT, SCAN_FORMAT, voiceNames, termSources, compactGlossary, PROMPT_VARS, lintPrompt, TASK_RULES, formatRules, NOTES_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
 import { segmentize, parseJsonObject, tidy, packScan } from '../lib/segment.js';
 import { isInLanguage, detectLanguage } from '../lib/lang.js';
 import { callModel, listProfiles } from '../lib/api.js';
@@ -515,11 +515,17 @@ function mergeBook(book, data, overwrite) {
         if (overwrite) { hit.style = t(v.style) || hit.style; hit.words = t(v.words) || hit.words; updated++; }
     }
     for (const g of data.glossary || []) {
-        const src = t(g.src), dst = t(g.dst);
-        if (!src || !dst) continue;
-        const hit = book.glossary.find(x => x.src.trim() === src);
-        if (!hit) { book.glossary.push({ src, dst }); added++; }
-        else if (overwrite && hit.dst !== dst) { hit.dst = dst; updated++; }
+        const srcs = termSources(g), dst = t(g.dst);
+        if (!srcs.length || !dst) continue;
+        const low = new Set(srcs.map(x => x.toLowerCase()));
+        // Same thing: a shared source form, or the same rendering. One row keeps every form.
+        const hit = book.glossary.find(x => termSources(x).some(y => low.has(y.toLowerCase())))
+            || book.glossary.find(x => t(x.dst) === dst);
+        if (!hit) { book.glossary.push({ src: srcs.join(', '), dst }); added++; continue; }
+        const have = new Set(termSources(hit).map(y => y.toLowerCase()));
+        const fresh = srcs.filter(y => !have.has(y.toLowerCase()));
+        if (fresh.length) { hit.src = [...termSources(hit), ...fresh].join(', '); updated++; }
+        if (overwrite && t(hit.dst) !== dst) { hit.dst = dst; updated++; }
     }
     return { added, updated };
 }
@@ -585,10 +591,12 @@ async function openBook() {
             const f = view.filter.toLowerCase();
             const list = b.glossary.map((g, i) => ({ g, i })).filter(({ g }) => !f || g.src.toLowerCase().includes(f) || g.dst.toLowerCase().includes(f));
             body = `<div class="pz-row-inline"><input class="text_pole pz-filter" placeholder="검색" value="${esc(view.filter)}">
-                <button class="menu_button" data-add="term"><i class="fa-solid fa-plus"></i> 추가</button></div>`
+                <button class="menu_button" data-add="term"><i class="fa-solid fa-plus"></i> 추가</button>
+                <button class="menu_button" data-compact title="번역이 같은 줄을 한 줄로 합쳐요 (예: Lü Bu, Lu Bu → 여포)"><i class="fa-solid fa-compress"></i> 같은 번역 합치기</button></div>
+                <div class="pz-note">원문 칸에 쉼표로 여러 표기를 적으면 한 줄로 함께 써요 (예: 陈宫, Chen Gong).</div>`
                 + (list.length ? list.map(({ g, i }) => `
                 <div class="pz-term" data-i="${i}">
-                  <input class="text_pole" data-g="src" placeholder="원문" value="${esc(g.src)}">
+                  <input class="text_pole" data-g="src" placeholder="원문 (여러 표기는 쉼표로)" value="${esc(g.src)}">
                   <i class="fa-solid fa-arrow-right pz-arrow"></i>
                   <input class="text_pole" data-g="dst" placeholder="번역" value="${esc(g.dst)}">
                   <button class="menu_button pz-icon" data-del="term" data-i="${i}" title="삭제"><i class="fa-solid fa-trash-can"></i></button>
@@ -676,6 +684,11 @@ async function openBook() {
         else if (t.dataset.del === 'voice') b.voices.splice(Number(t.dataset.i), 1);
         else if (t.dataset.del === 'term') b.glossary.splice(Number(t.dataset.i), 1);
         else if (t.dataset.scanReset !== undefined) { s.scanPrompt = ''; view.scanOpen = true; }
+        else if (t.dataset.compact !== undefined) {
+            const { glossary, merged } = compactGlossary(b.glossary);
+            b.glossary = glossary;
+            toastr.info(merged ? `${merged}줄을 합쳤어요.` : '합칠 줄이 없어요.', 'Prism');
+        }
         else if (t.matches('.pz-go')) {
             view.busy = true; await render();
             const ok = await runScan();
