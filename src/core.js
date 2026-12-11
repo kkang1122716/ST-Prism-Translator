@@ -15,6 +15,7 @@ import { callModel, cancelledError } from '../lib/api.js';
 import { isInLanguage, detectLanguage, sameLanguage } from '../lib/lang.js';
 import { cacheGet, cacheSet } from '../lib/cache.js';
 import { extractNotes, attachNotes, stripMarks, textWithoutNotes } from '../lib/notes.js';
+import { shortLines } from '../lib/check.js';
 
 export const MODULE = 'prism_translator';
 export const ctx = () => SillyTavern.getContext();
@@ -61,11 +62,13 @@ export const DEFAULTS = Object.freeze({
     langPrompts: {},
     // book
     useBook: true,
+    learnEdits: true,           // lines fixed in the editor are kept and sent as examples of preferred wording
     scan: { chat: true, chatCount: 20, card: false, world: false, worldBooks: [], worldMode: 'all', worldPicked: {} },
     books: {},
     // storage
     keepVersions: 3,
     clearAltOnMerge: true,
+    mergePrefer: '',            // how the AI picks between versions: '' | 'natural' | 'literal'
     cacheOn: true,
     cacheMax: 3000,
 });
@@ -117,7 +120,7 @@ export function getBook(create = false) {
     const s = S();
     if (!s.books[owner.key] && create) s.books[owner.key] = { name: owner.name, voices: [], glossary: [] };
     const b = s.books[owner.key];
-    if (b) { b.voices ??= []; b.glossary ??= []; b.name = owner.name; }
+    if (b) { b.voices ??= []; b.glossary ??= []; b.examples ??= []; b.setting ??= ''; b.name = owner.name; }
     return b || null;
 }
 
@@ -187,6 +190,10 @@ export function storeTranslation(m, text, { n = 0, keepPrev = false, partial = f
     const p = { h: hash(m.mes), n };
     if (alt.length) p.alt = alt;
     if (partial) p.p = 1;
+    // Lines that look too short for their source (something may be missing): shown with a mark.
+    const seg = segmentize(m.mes);
+    const short = shortLines(seg.slots.map(x => x.body), extractBodies(seg, text) || []);
+    if (short.length) p.s = short;
     m.extra.prism = p;
 }
 
@@ -211,7 +218,7 @@ function instructionTag(body) {
     const terms = (b?.glossary || []).filter(g => g.dst).flatMap(g => termSources(g).filter(has).map(x => `${x}=${g.dst.trim()}`));
     const voices = (b?.voices || []).filter(v => v.name).map(v => `${v.name}:${v.aliases || ''}:${v.style || ''}:${v.words || ''}`);
     const keep = splitWords(s.keepWords).filter(has);
-    return hash([terms.join('\n'), voices.join('\n'), keep.join('\n'), String(s.readerNotes || '').trim()].join('\u0001'));
+    return hash([terms.join('\n'), voices.join('\n'), keep.join('\n'), String(s.readerNotes || '').trim(), String(b?.setting || '').trim()].join('\u0001'));
 }
 
 /** Translator's notes are on unless turned off in settings. */
@@ -441,6 +448,9 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
         hooks.onDone?.(id);
         await saveChatSoon();
         if (res.missing) toastr.warning(`${res.missing}개 문단은 번역 결과가 없어 원문을 그대로 두었어요.`, 'Prism');
+        // Only lines translated in this run: an older mark was already shown.
+        const short = (prismOf(m)?.s || []).filter(k => res.out[k]);
+        if (short.length) toastr.info(`${short.length}개 문단이 원문보다 많이 짧아요. 왼쪽에 줄이 그어진 문단을 눌러 원문과 비교해 보세요.`, 'Prism', { timeOut: 7000 });
         return true;
     } catch (e) {
         if (e?.name === 'AbortError') {

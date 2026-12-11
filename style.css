@@ -66,6 +66,13 @@
 .mes_text .pz-fn-head { font-size: .9em; letter-spacing: .08em; opacity: .7; margin-bottom: .25em; }
 .mes_text .pz-fn-row { margin: .1em 0; }
 .mes_text .pz-fn-row b { font-weight: 400; opacity: .7; margin-right: .2em; }
+.mes_text .pz-short { box-shadow: inset 2px 0 0 color-mix(in srgb, var(--warning, #e6a23c) 65%, transparent); padding-left: .55em; }
+.pz-ex { display: grid; grid-template-columns: auto 1fr auto; gap: 4px 6px; align-items: start; padding: 6px 0; border-bottom: 1px solid var(--pz-line); }
+.pz-ex .pz-sel { grid-row: 1 / span 2; margin-top: 8px; }
+.pz-ex .text_pole { margin: 0; min-width: 0; resize: vertical; }
+.pz-ex [data-x="src"] { opacity: .75; }
+.pz-ex .pz-icon { grid-row: 1 / span 2; grid-column: 3; }
+.pz-setting { margin-bottom: 4px; }
 .pz-note.warn { color: var(--warning, #e6a23c); }
 .pz-row-inline { display: flex; align-items: center; gap: 6px; }
 .pz-row-inline > .text_pole, .pz-row-inline > select { flex: 1; min-width: 0; margin: 0; }

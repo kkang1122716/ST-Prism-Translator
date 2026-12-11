@@ -8,7 +8,7 @@ import { callModel } from '../lib/api.js';
 import {
     ctx, S, esc, jobs, hooks, isOurs, isForeign, isStale, prismOf, versionsOf, currentBodies,
     storeTranslation, dropTranslation, translateMessage, translateSlots, rememberBodies, withSlot,
-    cancelMessage, cancelAll, storyLangOf,
+    cancelMessage, cancelAll, storyLangOf, getBook, save,
 } from './core.js';
 
 /* ------------------------------------------------------------------ */
@@ -27,7 +27,24 @@ export function decorate(id) {
     el.toggleClass('pz-has-alt', (prismOf(m)?.alt?.length || 0) > 0);
     el.toggleClass('pz-busy', jobs.has(Number(id)));
     if (!el.find('.pz-btn').length) placeButtons(el);
-    if (S().notePlace !== 'line' && isOurs(m) && !el.hasClass('pz-orig-view')) gatherFootnotes(el.find('.mes_text')[0]);
+    if (!isOurs(m) || el.hasClass('pz-orig-view')) return;
+    const box = el.find('.mes_text')[0];
+    if (S().notePlace !== 'line') gatherFootnotes(box);
+    markShort(m, box);
+}
+
+/** Mark the paragraphs whose translation looks too short for the source (prism.s). */
+function markShort(m, box) {
+    const short = new Set(prismOf(m)?.s || []);
+    if (!box || !short.size || box.querySelector('.pz-short')) return;
+    const seg = segmentize(m.mes);
+    const now = currentBodies(m, seg);
+    for (const block of box.querySelectorAll(BLOCK_SELECTOR)) {
+        if (block.closest('.pz-orig, .pz-acts, .pz-footnotes') || block.querySelector(BLOCK_SELECTOR)) continue;
+        if (!slotsOfBlock(m, block, seg, now).some(k => short.has(k))) continue;
+        block.classList.add('pz-short');
+        block.title = '원문보다 많이 짧아요. 빠진 내용이 있을 수 있어요. 눌러서 원문과 비교해 보세요.';
+    }
 }
 export function decorateAll() { $('#chat .mes').each((_, e) => decorate(Number(e.getAttribute('mesid')))); }
 
@@ -182,7 +199,7 @@ function originalHtml(m, id, block, root) {
 const norm = (t) => String(t ?? '').replace(/["“”「」『』'‘’*_~`]/g, '').replace(/\s+/g, ' ').trim();
 
 /** Which slots of the message are shown inside this block. */
-function slotsOfBlock(m, block) {
+function slotsOfBlock(m, block, seg = segmentize(m.mes), now = currentBodies(m, seg)) {
     const clone = block.cloneNode(true);
     clone.querySelectorAll('.pz-orig, .pz-acts, .pz-footnotes').forEach(e => e.remove());
     // Note markers and notes are not part of the line (withoutNotes drops them from the stored
@@ -192,8 +209,6 @@ function slotsOfBlock(m, block) {
         if ((e.tagName === 'SUP' && /^\[\d+\]$/.test(t)) || (e.tagName === 'SMALL' && /^\[\d+\]\s/.test(t))) e.remove();
     });
     const shown = norm(clone.textContent);
-    const seg = segmentize(m.mes);
-    const now = currentBodies(m, seg);
     const hits = [];
     seg.slots.forEach((slot, k) => {
         const a = norm(plain(withoutNotes(now[k]))).slice(0, 60);
@@ -483,7 +498,7 @@ async function aiPick(seg, versions) {
     await Promise.all(groups.map(idx => withSlot(async () => {
         const sub = idx.map(i => items[i]);
         const user = buildMergeUser(sub.map((it, j) => ({ id: j + 1, source: it.source, candidates: it.candidates })));
-        const map = parseNumbered(tidy(await callModel(s, [{ role: 'system', content: buildMergeSystem(s.viewLang) }, { role: 'user', content: user }])), sub.length);
+        const map = parseNumbered(tidy(await callModel(s, [{ role: 'system', content: buildMergeSystem(s.viewLang, s.mergePrefer) }, { role: 'user', content: user }])), sub.length);
         sub.forEach((it, j) => {
             const v = map.get(j + 1);
             if (!v) return;
@@ -563,11 +578,34 @@ export async function openEditor(id, focus = null) {
     }
     if (!changed) return;
     const s = S();
+    const from = storyLangOf(msg.mes);
     storeTranslation(msg, assemble(seg, after), { n: prismOf(msg).n, keepPrev: true });
-    await rememberBodies(storyLangOf(msg.mes), s.viewLang, s.nuance, seg.slots.map(x => x.body), after);
+    await rememberBodies(from, s.viewLang, s.nuance, seg.slots.map(x => x.body), after);
+    learnEdits(seg, before, after, from, s.viewLang);
     rerender(id);
     await c.saveChat();
     toastr.success(`${changed}개 문단을 고쳤어요.`, 'Prism');
+}
+
+/** Keep the lines fixed by hand as examples of the wording the reader wants (말투·용어집 → 예시). */
+const EXAMPLES_MAX = 200;
+function learnEdits(seg, before, after, from, to) {
+    if (S().learnEdits === false) return;
+    const b = getBook(true);
+    if (!b) return;
+    let n = 0;
+    seg.slots.forEach((slot, k) => {
+        if (after[k] === before[k]) return;
+        const src = String(slot.body).trim(), dst = withoutNotes(after[k]).trim();
+        if (!src || !dst || dst === src) return;
+        // One example per source line: a later fix of the same line replaces the earlier one.
+        b.examples = b.examples.filter(e => e.src !== src);
+        b.examples.unshift({ src, dst, from, to, at: Date.now() });
+        n++;
+    });
+    if (!n) return;
+    b.examples = b.examples.slice(0, EXAMPLES_MAX);
+    save();
 }
 
 /* ------------------------------------------------------------------ */
