@@ -165,3 +165,26 @@ import { packScan } from '../lib/segment.js';
     assert.deepEqual(packScan([], 30000), []);
 }
 console.log('scan packing tests passed');
+
+// Voices are found by any of their names, in the story's own script.
+import { voiceNames, buildScanSystem, SCAN_DEFAULT } from '../lib/prompt.js';
+{
+    assert.deepEqual(voiceNames({ name: 'Chen Gong (진궁)' }), ['Chen Gong (진궁)', 'Chen Gong', '진궁']);
+    assert.ok(voiceNames({ name: '陈宫', aliases: '公台, 진궁' }).includes('公台'));
+    assert.ok(!voiceNames({ name: 'Yu (유)' }).includes('Yu'), 'short latin fragment is not a name');
+    const book = { voices: [{ name: 'Chen Gong', aliases: '陈宫, 진궁', style: 'STYLE-CG' }, { name: '조운', style: 'STYLE-ZY' }], glossary: [] };
+    const sys = buildSystem({ settings: { langPrompts: {} }, sourceLang: 'Chinese (Simplified)', targetLang: 'Korean', nuance: 3, text: '陈宫拱手道：“将军。”', book });
+    assert.ok(sys.includes('STYLE-CG'), 'found by alias in source script');
+    assert.ok(!sys.includes('STYLE-ZY'));
+    assert.ok(buildScanSystem('Korean').includes('into Korean'));
+    assert.ok(buildScanSystem('Korean', 'MY GUIDE for {{target_lang}}').startsWith('MY GUIDE for Korean'));
+    assert.ok(buildScanSystem('Korean', 'MY').includes('"aliases"'), 'reply format is always attached');
+    assert.ok(!SCAN_DEFAULT.includes('Reply with JSON'));
+}
+console.log('voice name tests passed');
+{
+    const book = { voices: [{ name: '곽가', style: 'STYLE-GJ' }], glossary: [{ src: '郭嘉', dst: '곽가' }] };
+    const sys = buildSystem({ settings: { langPrompts: {} }, sourceLang: 'Chinese (Simplified)', targetLang: 'Korean', nuance: 3, text: '郭嘉笑道：“好酒。”', book });
+    assert.ok(sys.includes('STYLE-GJ'), 'found through the glossary');
+}
+console.log('voice via glossary test passed');

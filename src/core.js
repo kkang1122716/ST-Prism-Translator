@@ -35,6 +35,7 @@ export const DEFAULTS = Object.freeze({
     contextCount: 2,
     keepWords: '',
     readerNotes: '',
+    scanPrompt: '',
     notes: true,                // translator's notes (역주) under the lines that need them
     // reading
     tapOriginal: true,
@@ -206,7 +207,7 @@ function instructionTag(body) {
     const has = (w) => { const n = String(w || '').trim().toLowerCase(); return !!n && low.includes(n); };
     const b = s.useBook !== false ? getBook() : null;
     const terms = (b?.glossary || []).filter(g => g.src && g.dst && has(g.src)).map(g => `${g.src.trim()}=${g.dst.trim()}`);
-    const voices = (b?.voices || []).filter(v => v.name).map(v => `${v.name}:${v.style || ''}:${v.words || ''}`);
+    const voices = (b?.voices || []).filter(v => v.name).map(v => `${v.name}:${v.aliases || ''}:${v.style || ''}:${v.words || ''}`);
     const keep = splitWords(s.keepWords).filter(has);
     return hash([terms.join('\n'), voices.join('\n'), keep.join('\n'), String(s.readerNotes || '').trim()].join('\u0001'));
 }

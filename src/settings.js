@@ -1,6 +1,6 @@
 // Settings drawer, the voice & glossary manager and the prompt preview.
 
-import { LANGS, LANG_LABEL, NUANCE, buildScanSystem, PROMPT_VARS, lintPrompt, TASK_RULES, formatRules, NOTES_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
+import { LANGS, LANG_LABEL, NUANCE, buildScanSystem, SCAN_DEFAULT, SCAN_FORMAT, voiceNames, PROMPT_VARS, lintPrompt, TASK_RULES, formatRules, NOTES_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
 import { segmentize, parseJsonObject, tidy, packScan } from '../lib/segment.js';
 import { isInLanguage } from '../lib/lang.js';
 import { callModel, listProfiles } from '../lib/api.js';
@@ -505,9 +505,14 @@ function mergeBook(book, data, overwrite) {
     for (const v of data.voices || []) {
         const name = t(v.name);
         if (!name) continue;
-        const hit = book.voices.find(x => x.name.trim().toLowerCase() === name.toLowerCase());
-        if (!hit) { book.voices.push({ name, style: t(v.style), words: t(v.words) }); added++; }
-        else if (overwrite) { hit.style = t(v.style) || hit.style; hit.words = t(v.words) || hit.words; updated++; }
+        const names = new Set(voiceNames({ name, aliases: v.aliases }).map(n => n.toLowerCase()));
+        const hit = book.voices.find(x => voiceNames(x).some(n => names.has(n.toLowerCase())));
+        if (!hit) { book.voices.push({ name, aliases: t(v.aliases), style: t(v.style), words: t(v.words) }); added++; continue; }
+        // Always learn new names for a known character: it is how the translator finds them.
+        const known = new Set(voiceNames(hit).map(n => n.toLowerCase()));
+        const fresh = [name, ...t(v.aliases).split(/[,，、]/)].map(t).filter(n => n && !known.has(n.toLowerCase()));
+        if (fresh.length) { hit.aliases = [t(hit.aliases), ...fresh].filter(Boolean).join(', '); updated++; }
+        if (overwrite) { hit.style = t(v.style) || hit.style; hit.words = t(v.words) || hit.words; updated++; }
     }
     for (const g of data.glossary || []) {
         const src = t(g.src), dst = t(g.dst);
@@ -529,7 +534,7 @@ async function runScan() {
     for (let i = 0; i < chunks.length; i++) {
         if (chunks.length > 1) toastr.info(`${i + 1} / ${chunks.length} 읽는 중…`, 'Prism', { timeOut: 2500 });
         try {
-            const reply = await callModel(s, [{ role: 'system', content: buildScanSystem(s.viewLang) }, { role: 'user', content: chunks[i] }], { maxTokens: Math.max(8000, Number(s.maxTokens) || 0) });
+            const reply = await callModel(s, [{ role: 'system', content: buildScanSystem(s.viewLang, s.scanPrompt) }, { role: 'user', content: chunks[i] }], { maxTokens: Math.max(8000, Number(s.maxTokens) || 0) });
             added += mergeBook(getBook(true), parseJsonObject(reply), false).added;
             save();
         } catch (e) {
@@ -560,8 +565,9 @@ async function openBook() {
             body = `<button class="menu_button pz-wide" data-add="voice"><i class="fa-solid fa-plus"></i> 말투 추가</button>`
                 + (b.voices.length ? b.voices.map((v, i) => `
                 <div class="pz-vcard" data-i="${i}">
-                  <div class="pz-row-inline"><input class="text_pole" data-v="name" placeholder="이름" value="${esc(v.name)}">
+                  <div class="pz-row-inline"><input class="text_pole" data-v="name" placeholder="이름 (원문 표기 그대로)" value="${esc(v.name)}">
                   <button class="menu_button pz-icon" data-del="voice" data-i="${i}" title="삭제"><i class="fa-solid fa-trash-can"></i></button></div>
+                  <input class="text_pole" data-v="aliases" placeholder="다른 이름 (자, 호칭, 번역 이름 등, 쉼표로)" value="${esc(v.aliases || '')}">
                   <textarea class="text_pole" rows="2" data-v="style" placeholder="말투 (반말/존댓말, 어미, 1인칭 등)">${esc(v.style)}</textarea>
                   <input class="text_pole" data-v="words" placeholder="자주 쓰는 말" value="${esc(v.words || '')}">
                 </div>`).join('') : '<div class="pz-empty">아직 없어요.</div>');
@@ -602,6 +608,13 @@ async function openBook() {
                 <label class="pz-tog"><span class="pz-tog-text">캐릭터 설명<small>설명·성격·시나리오·첫 메시지·예시 대화</small></span><input type="checkbox" data-scan="card" ${sc.card ? 'checked' : ''}><i class="pz-tog-ui"></i></label>
                 <label class="pz-tog"><span class="pz-tog-text">월드인포</span><input type="checkbox" data-scan="world" ${sc.world ? 'checked' : ''}><i class="pz-tog-ui"></i></label>
                 ${worldHtml}
+                <details class="pz-fixed pz-scan-prompt" ${view.scanOpen ? 'open' : ''}>
+                  <summary>수집 프롬프트 <em>${String(s.scanPrompt || '').trim() ? '직접 씀' : '기본값'}</em></summary>
+                  <div class="pz-note">무엇을 모으고 어떤 모양으로 적을지 정해요. {{target_lang}} 자리에 감상 언어가 들어가요. 칸을 비우면 기본값을 써요.</div>
+                  <textarea class="text_pole pz-scan-text" rows="12" data-scan-prompt>${esc(String(s.scanPrompt || '').trim() || SCAN_DEFAULT)}</textarea>
+                  <button class="menu_button" data-scan-reset><i class="fa-solid fa-rotate-left"></i> 기본값으로</button>
+                  <div class="pz-sub">답 형식 (고정: 확장이 읽는 모양이라 바꿀 수 없어요)</div><pre class="pz-fixed-text">${esc(SCAN_FORMAT)}</pre>
+                </details>
                 <button class="menu_button pz-wide pz-go" ${view.busy ? 'disabled' : ''}><i class="fa-solid ${view.busy ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}"></i> 이 설정으로 수집</button>`;
         }
         root.innerHTML = `
@@ -629,6 +642,8 @@ async function openBook() {
             sc.worldPicked[t.dataset.book] = [...list]; save();
         }
     });
+    // <details> toggle does not bubble: listen while capturing to keep the prompt box open across redraws
+    root.addEventListener('toggle', (ev) => { if (ev.target.matches?.('.pz-scan-prompt')) view.scanOpen = ev.target.open; }, true);
     root.addEventListener('input', (ev) => {
         const t = ev.target;
         const b = getBook(true);
@@ -638,6 +653,7 @@ async function openBook() {
             return;
         }
         if (t.dataset.scanN !== undefined) { sc.chatCount = Number(t.value) || 20; save(); return; }
+        if (t.dataset.scanPrompt !== undefined) { view.scanOpen = true; s.scanPrompt = t.value.trim() === SCAN_DEFAULT.trim() ? '' : t.value; save(); return; }
         if (t.dataset.v) { const i = Number(t.closest('.pz-vcard').dataset.i); if (b.voices[i]) { b.voices[i][t.dataset.v] = t.value; save(); } }
         if (t.dataset.g) { const i = Number(t.closest('.pz-term').dataset.i); if (b.glossary[i]) { b.glossary[i][t.dataset.g] = t.value; save(); } }
     });
@@ -645,10 +661,11 @@ async function openBook() {
         const t = ev.target.closest('button');
         if (!t) return;
         const b = getBook(true);
-        if (t.dataset.add === 'voice') b.voices.unshift({ name: '', style: '', words: '' });
+        if (t.dataset.add === 'voice') b.voices.unshift({ name: '', aliases: '', style: '', words: '' });
         else if (t.dataset.add === 'term') { view.filter = ''; b.glossary.unshift({ src: '', dst: '' }); }
         else if (t.dataset.del === 'voice') b.voices.splice(Number(t.dataset.i), 1);
         else if (t.dataset.del === 'term') b.glossary.splice(Number(t.dataset.i), 1);
+        else if (t.dataset.scanReset !== undefined) { s.scanPrompt = ''; view.scanOpen = true; }
         else if (t.matches('.pz-go')) {
             view.busy = true; await render();
             const ok = await runScan();
@@ -695,7 +712,7 @@ function parseBookFile(text) {
     else throw new Error('Prism(또는 Interpres) 말투·용어 파일이 아니에요.');
     if (!Array.isArray(voices ?? []) || !Array.isArray(glossary ?? [])) throw new Error('파일 형식이 잘못되었어요.');
     return {
-        voices: (voices || []).slice(0, 2000).map(v => ({ name: str(v?.name, 200), style: str(v?.style), words: str(v?.words, 1000) })),
+        voices: (voices || []).slice(0, 2000).map(v => ({ name: str(v?.name, 200), aliases: str(v?.aliases, 1000), style: str(v?.style), words: str(v?.words, 1000) })),
         glossary: (glossary || []).slice(0, 20000).map(g => ({ src: str(g?.src, 500), dst: str(g?.dst, 500) })),
     };
 }
