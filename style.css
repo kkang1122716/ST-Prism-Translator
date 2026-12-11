@@ -226,3 +226,22 @@ body.pz-off .pz-btn, body.pz-off #pz_input_btn { display: none !important; }
     .pz-cand { padding: 11px 12px; }
     .pz-act { min-height: 36px; }
 }
+
+/* prompt card: editable part vs. parts that are always added */
+.pz-sub-hint { font-weight: 400; letter-spacing: 0; opacity: .85; }
+.pz-vars { display: flex; flex-wrap: wrap; gap: 6px; }
+.pz-var { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 99px; border: 1px solid var(--pz-line); background: var(--pz-soft); color: inherit; cursor: pointer; font-size: .8em; }
+.pz-var code { font-size: .95em; }
+.pz-var-help { margin: 0; padding-left: 1.1em; font-size: .8em; color: var(--pz-muted); line-height: 1.5; }
+.pz-var-help code { font-size: .95em; }
+.pz-lint { display: flex; flex-direction: column; gap: 4px; }
+.pz-lint:empty { display: none; }
+.pz-fixed { border: 1px dashed var(--pz-line); border-radius: 10px; padding: 6px 10px; }
+.pz-fixed > summary { cursor: pointer; font-size: .86em; font-weight: 600; }
+.pz-fixed > summary small { font-weight: 400; color: var(--pz-muted); }
+.pz-fixed[open] { display: flex; flex-direction: column; gap: 6px; }
+.pz-order { margin: 0; padding-left: 1.4em; font-size: .84em; line-height: 1.6; }
+.pz-order small { color: var(--pz-muted); }
+.pz-order-mine { color: var(--pz-accent); }
+.pz-fixed-text { margin: 0; padding: 8px 10px; white-space: pre-wrap; word-break: break-word; font-size: .76em; max-height: 30vh; overflow-y: auto; background: var(--pz-soft); border-radius: 8px; }
+#pz_chat_all.pz-running { outline: 2px solid var(--pz-accent); }

@@ -305,7 +305,8 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
             list.forEach((k, j) => {
                 const v = map.get(j + 1);
                 // Lines that lost a {{macro}} or an HTML tag are retried once, then left as the source.
-                const ok = v && !suspicious(bodies[k], v) ? acceptLine(bodies[k], v) : null;
+                // ('main' goes through generateRaw, which turns {{user}} etc. into names before sending.)
+                const ok = v && !suspicious(bodies[k], v) ? acceptLine(bodies[k], v, { macros: s.apiMode !== 'main' }) : null;
                 if (ok) out[k] = ok;
             });
         };

@@ -87,6 +87,7 @@ assert.equal(acceptLine('<span title="Run">Run!</span>', '<span title="달려">�
 assert.equal(acceptLine('**Stop it.**', '**그만해.'), '**그만해.**', 'pair closed');
 assert.equal(acceptLine('a', 'line one\nline two'), 'line one line two');
 assert.equal(acceptLine('a', '   '), null);
+assert.equal(acceptLine('Hi, {{user}}.', '안녕, 앨리스.', { macros: false }), '안녕, 앨리스.', 'route already replaced macros');
 assert.equal(closeMarkers('`x`', '`y'), '`y`');
 console.log('repair tests passed');
 
@@ -98,3 +99,13 @@ import { buildUser as bu } from '../lib/prompt.js';
 assert.equal(parseNumbered('<segments>\n[#1] 가\n</segments>', 1).get(1), '가');
 assert.match(bu('[#1] a', 'Alice'), /<segments>\n\[#1\] a\n<\/segments>/);
 console.log('prompt tests passed');
+
+import { lintPrompt } from '../lib/prompt.js';
+const userLike = '# 중국어 소설 한국어 번역 지침\n당신은 문학 번역가다.\n- 템플릿 변수({{char}}, {{user}})는 그대로 둔다.\n## 역주 출력 형식\n- "확인 필요:" 항목을 붙일 수 있다.\n아래 중국어 원문을 위 기준에 따라 한국어로 번역하라.\n[번역할 중국어 원문]';
+const lint = lintPrompt(userLike).map(x => x.msg);
+assert.ok(lint.some(m => m.includes('{{nuance}}가 없어서')), 'missing nuance');
+assert.ok(lint.some(m => m.includes('{{char}}, {{user}}')), 'literal ST macros');
+assert.ok(lint.some(m => m.includes('역주')), 'extra-line notes');
+assert.ok(lint.some(m => m.includes('자리 표시')), 'source placeholder');
+assert.deepEqual(lintPrompt('Translate into {{target_lang}}.\n{{nuance}}'), []);
+console.log('lint tests passed');

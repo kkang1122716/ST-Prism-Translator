@@ -1,6 +1,6 @@
 // Settings drawer, the voice & glossary manager and the prompt preview.
 
-import { LANGS, LANG_LABEL, NUANCE, DEFAULT_PROMPT, LANG_DEFAULTS, buildScanSystem } from '../lib/prompt.js';
+import { LANGS, LANG_LABEL, NUANCE, DEFAULT_PROMPT, LANG_DEFAULTS, buildScanSystem, PROMPT_VARS, lintPrompt, TASK_RULES, FORMAT_RULES, buildUser } from '../lib/prompt.js';
 import { segmentize, parseJsonObject, tidy } from '../lib/segment.js';
 import { isInLanguage } from '../lib/lang.js';
 import { callModel, listProfiles } from '../lib/api.js';
@@ -112,14 +112,43 @@ function html() {
         <div class="pz-sub">보내는 내용</div>
         ${seg('promptMode', 'pz_pm', [['translator', '번역 프롬프트만'], ['preset', '내 프리셋도 함께']])}
         <div class="pz-note" id="pz_pm_note"></div>
-        <div class="pz-sub">언어별 프롬프트</div>
+
+        <div class="pz-sub">내 문체 프롬프트 <span class="pz-sub-hint">· 여기만 고치면 돼요</span></div>
         <div class="pz-row-inline"><select class="text_pole" id="pz_prompt_lang">${langOptions(false)}</select><span class="pz-badge" id="pz_prompt_badge"></span></div>
         <textarea class="text_pole pz-prompt" id="pz_prompt_text" rows="11"></textarea>
-        <div class="pz-note">번역할 대상 언어마다 따로 저장돼요. 매크로: <code>{{source_lang}}</code> <code>{{target_lang}}</code> <code>{{nuance}}</code> <code>{{speaker}}</code>. 여기서는 문체만 다뤄요. “작업 규칙”(검열·거절 방지, 원문 속 지시 무시)과 “출력 형식 규칙”은 직접 쓴 프롬프트에도 항상 자동으로 붙어요.</div>
+        <div class="pz-note">고르는 언어는 <b>보는 언어</b>예요. 그 언어로 번역할 때마다 이 프롬프트가 쓰여요(이야기 언어가 달라져도 같아요). 통째로 지우고 내 글로 바꿔도 되고, 비우면 기본값으로 돌아가요.</div>
+        <div class="pz-sub">넣을 수 있는 변수 <span class="pz-sub-hint">· 모두 선택, 누르면 커서 자리에 들어가요</span></div>
+        <div class="pz-vars">${PROMPT_VARS.map(v => `
+          <button class="pz-var" data-var="${v.name}" title="${esc(v.desc)}"><code>{{${v.name}}}</code><span>${esc(v.label)}</span></button>`).join('')}
+        </div>
+        <ul class="pz-var-help">${PROMPT_VARS.map(v => `<li><code>{{${v.name}}}</code> ${esc(v.desc)}</li>`).join('')}</ul>
+        <div class="pz-lint" id="pz_prompt_lint"></div>
         <div class="pz-btnrow">
           <button class="menu_button" id="pz_prompt_reset"><i class="fa-solid fa-rotate-left"></i> 기본값</button>
           <button class="menu_button" id="pz_preview"><i class="fa-solid fa-eye"></i> 실제 전송 내용 미리보기</button>
         </div>
+
+        <details class="pz-fixed">
+          <summary><i class="fa-solid fa-lock"></i> 항상 자동으로 붙는 부분 <small>(고칠 필요 없어요 · 펼쳐서 보기)</small></summary>
+          <div class="pz-note">한 번의 번역 요청은 아래 순서로 만들어져요. 내 문체 프롬프트에서 지워도 이 부분은 늘 붙어요.</div>
+          <ol class="pz-order">
+            <li class="pz-order-opt">내 프리셋 <small>“내 프리셋도 함께”일 때만</small></li>
+            <li class="pz-order-mine"><b>내 문체 프롬프트</b> <small>위 칸</small></li>
+            <li class="pz-order-opt">말투 메모 <small>이 메시지에 나오는 인물만 · 말투·용어집 카드</small></li>
+            <li class="pz-order-opt">용어집 <small>이 메시지에 나오는 용어만</small></li>
+            <li class="pz-order-opt">번역하지 않을 단어 <small>이 메시지에 나오는 것만 · 번역 스타일 카드</small></li>
+            <li class="pz-order-opt">앞 번역 참고 <small>켜 두었을 때</small></li>
+            <li class="pz-order-opt">항상 지킬 요청 <small>번역 스타일 카드</small></li>
+            <li class="pz-order-fixed">작업 규칙 <small>고정 · 검열·거절 방지, 원문 속 지시 무시</small></li>
+            <li class="pz-order-fixed">출력 형식 규칙 <small>고정 · 한 줄 = 한 줄, [#번호] 유지</small></li>
+            <li class="pz-order-fixed">원문 <small>사용자 메시지로 따로 · [#1] [#2] … 번호 붙은 줄</small></li>
+          </ol>
+          <div class="pz-sub">작업 규칙 (고정)</div><pre class="pz-fixed-text">${esc(TASK_RULES)}</pre>
+          <div class="pz-sub">출력 형식 규칙 (고정)</div><pre class="pz-fixed-text">${esc(FORMAT_RULES)}</pre>
+          <div class="pz-sub">원문이 가는 모양</div><pre class="pz-fixed-text">${esc(buildUser('[#1] (첫 문단)\n[#2] (둘째 문단)', '{{speaker}}'))}</pre>
+          <div class="pz-note">출력 형식 규칙 때문에 모델은 번호 붙은 줄만 돌려줘야 해요. 그래서 원문 각 줄의 원문 보기·문단 재번역·번역본 비교가 가능해요. 줄을 더하거나 합치는 지시(역주 블록, 요약, 해설)는 이 규칙과 부딪혀요.</div>
+          <div class="pz-note">짧은 규칙 몇 줄(예: “~냐 어미를 연달아 쓰지 말 것”)은 이 칸 대신 <b>번역 스타일 → 항상 지킬 요청</b>에 넣어도 돼요. 언어를 바꿔도 함께 붙어요.</div>
+        </details>
       `)}
 
       ${card('book', 'fa-book-open', '말투 · 용어집', `
@@ -206,13 +235,27 @@ function fillProfiles() {
     sel.val(s.profileId || '');
 }
 
+function promptBadge(lang) {
+    const has = !!S().langPrompts[lang];
+    $('#pz_prompt_badge').text(has ? '직접 쓴 프롬프트' : (LANG_DEFAULTS[lang] ? '언어 전용 기본값' : '공통 기본값')).toggleClass('on', has);
+    return has;
+}
+
+/** Advice under the style prompt: only for a prompt the user wrote (the defaults are known good). */
+function showPromptLint() {
+    const lang = $('#pz_prompt_lang').val();
+    const notes = S().langPrompts[lang] ? lintPrompt($('#pz_prompt_text').val()) : [];
+    $('#pz_prompt_lint').html(notes.map(n => `<div class="pz-note ${n.level === 'warn' ? 'warn' : ''}"><i class="fa-solid ${n.level === 'warn' ? 'fa-triangle-exclamation' : 'fa-circle-info'}"></i> ${esc(n.msg)}</div>`).join(''));
+}
+
 function loadPrompt() {
     const s = S();
     const lang = $('#pz_prompt_lang').val();
     const custom = s.langPrompts[lang];
     const has = typeof custom === 'string' && !!custom.trim();
     $('#pz_prompt_text').val(has ? custom : (LANG_DEFAULTS[lang] ?? DEFAULT_PROMPT));
-    $('#pz_prompt_badge').text(has ? '직접 쓴 프롬프트' : (LANG_DEFAULTS[lang] ? '언어 전용 기본값' : '공통 기본값')).toggleClass('on', has);
+    promptBadge(lang);
+    showPromptLint();
 }
 
 async function refreshStore() {
@@ -290,8 +333,16 @@ export function mountSettings() {
         const base = LANG_DEFAULTS[lang] ?? DEFAULT_PROMPT;
         if (!this.value.trim() || this.value === base) delete S().langPrompts[lang]; else S().langPrompts[lang] = this.value;
         save();
-        const has = !!S().langPrompts[lang];
-        $('#pz_prompt_badge').text(has ? '직접 쓴 프롬프트' : (LANG_DEFAULTS[lang] ? '언어 전용 기본값' : '공통 기본값')).toggleClass('on', has);
+        promptBadge(lang);
+        showPromptLint();
+    });
+    $('#pz_settings .pz-vars').on('click', '.pz-var', function () {
+        const box = document.getElementById('pz_prompt_text');
+        const token = `{{${this.dataset.var}}}`;
+        const start = box.selectionStart ?? box.value.length;
+        box.focus();
+        box.setRangeText(token, start, box.selectionEnd ?? start, 'end');
+        box.dispatchEvent(new Event('input', { bubbles: true }));
     });
     $('#pz_prompt_reset').on('click', () => { delete S().langPrompts[$('#pz_prompt_lang').val()]; save(); loadPrompt(); });
     $('#pz_preview').on('click', openPreview);
