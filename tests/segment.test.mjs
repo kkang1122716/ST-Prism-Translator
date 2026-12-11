@@ -106,6 +106,8 @@ const lint = lintPrompt(userLike).map(x => x.msg);
 assert.ok(lint.some(m => m.includes('{{nuance}}가 없어서')), 'missing nuance');
 assert.ok(lint.some(m => m.includes('{{char}}, {{user}}')), 'literal ST macros');
 assert.ok(lint.some(m => m.includes('역주')), 'extra-line notes');
+assert.ok(!lintPrompt('- 맞는 한국어가 없으면 음역하고 역주를 단다.\n{{nuance}}').some(m => m.msg.includes('역주')), 'asking for notes is fine');
+assert.ok(lintPrompt('예시\n\n역주:\n[1] 分梨는 分离와 발음이 같다.').some(m => m.msg.includes('역주')), 'notes format warned');
 assert.ok(lint.some(m => m.includes('자리 표시')), 'source placeholder');
 assert.deepEqual(lintPrompt('Translate into {{target_lang}}.\n{{nuance}}'), []);
 console.log('lint tests passed');
