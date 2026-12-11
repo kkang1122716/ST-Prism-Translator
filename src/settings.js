@@ -145,7 +145,7 @@ function html() {
           </ol>
           <div class="pz-sub">작업 규칙 (고정)</div><pre class="pz-fixed-text">${esc(TASK_RULES)}</pre>
           <div class="pz-sub">출력 형식 규칙 (고정)</div><pre class="pz-fixed-text">${esc(FORMAT_RULES)}</pre>
-          <div class="pz-sub">원문이 가는 모양</div><pre class="pz-fixed-text">${esc(buildUser('[#1] (첫 문단)\n[#2] (둘째 문단)', '{{speaker}}'))}</pre>
+          <div class="pz-sub">원문이 가는 모양</div><pre class="pz-fixed-text">${esc(buildUser('[#1] (첫 문단)\n[#2] (둘째 문단)', '(캐릭터 이름)'))}</pre>
           <div class="pz-note">출력 형식 규칙 때문에 모델은 번호 붙은 줄만 돌려줘야 해요. 그래서 원문 각 줄의 원문 보기·문단 재번역·번역본 비교가 가능해요. 줄을 더하거나 합치는 지시(역주 블록, 요약, 해설)는 이 규칙과 부딪혀요.</div>
           <div class="pz-note">짧은 규칙 몇 줄(예: “~냐 어미를 연달아 쓰지 말 것”)은 이 칸 대신 <b>번역 스타일 → 항상 지킬 요청</b>에 넣어도 돼요. 언어를 바꿔도 함께 붙어요.</div>
         </details>
