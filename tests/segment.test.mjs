@@ -194,3 +194,30 @@ console.log('voice via glossary test passed');
     assert.ok(!buildScanSystem('Korean').includes('{{story_rule}}'));
 }
 console.log('scan story language test passed');
+
+// A card's state line and chosen data tags are never sent; tag attributes must come back unchanged.
+import { setKeepTags } from '../lib/segment.js';
+{
+    const card = [
+        '<state>◆era: 興平二年◆phase: 午后◆season: 秋◆role: 流民</state>',
+        '',
+        '第一章 麦芽糖与旧相好',
+        '<v n="王老" e="irritated">“说了多少回！”</v>王老转过身。',
+        '<choices>',
+        '[대화 對話] 端着两串山楂走过去坐下',
+        '</choices>',
+        '<status>시간: 흥평 2년</status>',
+        'Note: she said: hi there: friend', // prose with colons, no leading tag
+    ].join('\n');
+    setKeepTags('');
+    const plainSlots = segmentize(card).slots.map(s => s.line);
+    assert.ok(!plainSlots.includes(0), 'state record line is not sent');
+    assert.ok(plainSlots.includes(5) && plainSlots.includes(8));
+    setKeepTags('choices, <status>');
+    const kept = segmentize(card).slots.map(s => s.line);
+    assert.deepEqual(kept, [2, 3, 8]);
+    setKeepTags('');
+    assert.equal(acceptLine('<v n="王老" e="irritated">“说了多少回！”</v>', '<v n="왕 노인" e="irritated">“몇 번을!”</v>'), null);
+    assert.ok(acceptLine('<v n="王老" e="irritated">“说了多少回！”</v>', '<v n="王老" e="irritated">“몇 번을!”</v>'));
+}
+console.log('card data tag tests passed');

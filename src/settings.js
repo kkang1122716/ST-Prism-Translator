@@ -61,6 +61,8 @@ function html() {
         ${tog('notes', '역주 달기', '낯선 용어·말장난·고사처럼 찾아봐야 알 말에만, 그 문단 바로 아래에 작게 붙여요. 화면에만 보이고 대화 모델에는 가지 않아요')}
         <label class="pz-field"><span>번역하지 않을 단어 <small>(쉼표나 줄바꿈으로 구분)</small></span>
           <textarea class="text_pole" rows="2" data-k="keepWords" placeholder="예: Orion, Lumen, ♡"></textarea></label>
+        <label class="pz-field"><span>번역하지 않을 태그 <small>(카드의 상태창처럼 스크립트가 읽는 태그, 쉼표로 구분)</small></span>
+          <input class="text_pole" data-k="keepTags" placeholder="예: state, status, choices"></label>
         <label class="pz-field"><span>항상 지킬 요청</span>
           <textarea class="text_pole" rows="2" data-k="readerNotes" placeholder="예: 대사는 반말 유지, 효과음은 한국식으로"></textarea></label>
       `)}
