@@ -144,7 +144,20 @@ function originalHtml(m, id, block, root) {
     ghost.innerHTML = ctx().messageFormatting(m.mes, m.name, m.is_system, m.is_user, id);
     let node = ghost;
     for (const i of path) { node = node?.children?.[i]; if (!node) break; }
-    return node && node.tagName === block.tagName ? node.innerHTML : null;
+    if (node && node.tagName !== block.tagName) node = null;
+
+    // The translated page and the original can differ in shape (a card whose markup the
+    // model changed, a code block that only one of them has), so the same position may be
+    // another paragraph or the whole card. Check the found block against the source lines
+    // shown here, and if it does not hold them, take the smallest block that does.
+    const seg = segmentize(m.mes);
+    const want = slotsOfBlock(m, block).map(k => norm(plain(seg.slots[k].body)).slice(0, 60)).filter(Boolean);
+    if (!want.length) return node ? node.innerHTML : null;
+    const holds = (el) => { const t = norm(el.textContent); return want.every(w => t.includes(w)); };
+    if (node && holds(node) && !node.querySelector(BLOCK_SELECTOR)) return node.innerHTML;
+    const fits = [...ghost.querySelectorAll(BLOCK_SELECTOR)].filter(holds);
+    const best = fits.find(el => !fits.some(o => o !== el && el.contains(o)));
+    return best ? best.innerHTML : null;
 }
 
 const norm = (t) => String(t ?? '').replace(/["“”「」『』'‘’*_~`]/g, '').replace(/\s+/g, ' ').trim();

@@ -126,3 +126,28 @@ assert.equal(promptFor({ langPrompts: {} }, 'French', 'English'), DEFAULT_PROMPT
 assert.ok(buildSystem({ settings: lp.settings, sourceLang: 'Chinese (Simplified)', targetLang: 'Korean', nuance: 3, text: '' }).startsWith('ZH-KO'));
 assert.ok(buildSystem({ settings: lp.settings, sourceLang: 'English', targetLang: 'Korean', nuance: 3, text: '' }).startsWith('KO-ALL'));
 console.log('pair prompt tests passed');
+
+// A whole HTML page in a message: the head, its <title> and <style> are never sent.
+{
+    const page = [
+        '<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><title>07-正文</title><style>:root{--ink:#111}</style></head><body>',
+        '<div class="ms">',
+        '<h1>第一章 麦芽糖与旧相好</h1>',
+        '<p>熬稠的饴糖裹得住酸山楂。</p>',
+        '<style>.a{color:red}</style>',
+        '<head>',
+        '<title>second</title>',
+        '</head>',
+        '<img src="a.png" alt="cover">',
+        '</div></body></html>',
+    ].join('\n');
+    const bodies = segmentize(page).slots.map(s => s.body);
+    assert.deepEqual(bodies, ['<h1>第一章 麦芽糖与旧相好</h1>', '<p>熬稠的饴糖裹得住酸山楂。</p>']);
+    // Tags come back as they were; only reader-facing attribute text may change.
+    assert.equal(acceptLine('<p class="a">Hi</p>', '<p class="b">안녕</p>'), null);
+    assert.equal(acceptLine('<p style="color:red">Hi</p>', '<p>안녕</p>'), null);
+    assert.ok(acceptLine('<span title="Hello">Hi</span>', '<span title="안녕">안녕</span>'));
+    assert.ok(acceptLine('<P CLASS="a">Hi</P>', '<p CLASS="a">안녕</p>'));
+}
+console.log('html page tests passed');
+assert.ok(acceptLine(`<p class="a" >Hi</p>`, `<p class='a'>안녕</p>`), 'quote style and spacing do not matter');
