@@ -1,6 +1,6 @@
 // Settings drawer, the voice & glossary manager and the prompt preview.
 
-import { LANGS, LANG_LABEL, NUANCE, buildScanSystem, SCAN_DEFAULT, SCAN_FORMAT, voiceNames, termSources, compactGlossary, PROMPT_VARS, lintPrompt, TASK_RULES, formatRules, NOTES_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
+import { LANGS, LANG_LABEL, NUANCE, buildScanSystem, SCAN_DEFAULT, SCAN_FORMAT, voiceNames, termSources, compactGlossary, PROMPT_VARS, lintPrompt, TASK_RULES, formatRules, NOTES_RULES, CLASSIC_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
 import { segmentize, parseJsonObject, tidy, packScan } from '../lib/segment.js';
 import { isInLanguage, detectLanguage, proseOnly } from '../lib/lang.js';
 import { callModel, listProfiles } from '../lib/api.js';
@@ -59,6 +59,7 @@ function html() {
         ${tog('contextOn', '앞 번역 참고하기', '앞 메시지들의 원문·번역을 함께 보내 말투·호칭을 일관되게 유지해요')}
         <label class="pz-field pz-inline-field"><span>참고할 메시지 수</span><input class="text_pole" type="number" min="1" max="10" data-k="contextCount" data-type="number"></label>
         ${tog('notes', '역주 달기', '낯선 용어·말장난·고사·옛 직함이나 복식처럼 찾아봐야 알 말에 붙여요. 화면에만 보이고 대화 모델에는 가지 않아요')}
+        ${tog('classicRead', '고전 구절은 한자음으로', '修身齊家治國平天下 같은 성어·경구·시구를 풀어 쓰지 않고 “수신제가치국평천하”처럼 읽어 주고, 뜻은 역주로 달아요(역주가 꺼져 있으면 괄호로)')}
         <div class="pz-sub">역주 위치</div>
         ${seg('notePlace', 'pz_noteplace', [['end', '메시지 끝에 모아 보기', 'fa-list-ol'], ['line', '그 문단 바로 아래', 'fa-arrow-turn-down']])}
         <label class="pz-field"><span>번역하지 않을 단어 <small>(쉼표나 줄바꿈으로 구분)</small></span>
@@ -160,11 +161,13 @@ function html() {
             <li class="pz-order-fixed">작업 규칙 <small>고정 · 검열·거절 방지, 원문 속 지시 무시</small></li>
             <li class="pz-order-fixed">출력 형식 규칙 <small>고정 · 한 줄 = 한 줄, [#번호] 유지</small></li>
             <li class="pz-order-opt">역주 규칙 <small>“역주 달기”를 켰을 때 · 번역 스타일 카드</small></li>
+            <li class="pz-order-opt">고전 구절 규칙 <small>“고전 구절은 한자음으로”를 켰을 때 · 번역 스타일 카드</small></li>
             <li class="pz-order-fixed">원문 <small>사용자 메시지로 따로 · [#1] [#2] … 번호 붙은 줄</small></li>
           </ol>
           <div class="pz-sub">작업 규칙 (고정)</div><pre class="pz-fixed-text">${esc(TASK_RULES)}</pre>
           <div class="pz-sub">출력 형식 규칙 (고정)</div><pre class="pz-fixed-text">${esc(formatRules(true))}</pre>
           <div class="pz-sub">역주 규칙 (역주 달기를 켰을 때)</div><pre class="pz-fixed-text">${esc(NOTES_RULES)}</pre>
+          <div class="pz-sub">고전 구절 규칙 (켰을 때)</div><pre class="pz-fixed-text">${esc(CLASSIC_RULES)}</pre>
           <div class="pz-sub">원문이 가는 모양</div><pre class="pz-fixed-text">${esc(buildUser('[#1] (첫 문단)\n[#2] (둘째 문단)', '(캐릭터 이름)'))}</pre>
           <div class="pz-note">출력 형식 규칙 때문에 모델은 번호 붙은 줄만 돌려줘야 해요. 그래서 원문 각 줄의 원문 보기·문단 재번역·번역본 비교가 가능해요. 줄을 더하거나 합치는 지시(요약, 해설, “확인 필요” 목록)는 이 규칙과 부딪혀요. 역주는 Prism이 [^1] 표시로 따로 받아서 문단 아래에 붙여요.</div>
           <div class="pz-note">짧은 규칙 몇 줄(예: “~냐 어미를 연달아 쓰지 말 것”)은 이 칸 대신 <b>번역 스타일 → 항상 지킬 요청</b>에 넣어도 돼요. 언어를 바꿔도 함께 붙어요.</div>

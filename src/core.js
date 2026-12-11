@@ -37,7 +37,8 @@ export const DEFAULTS = Object.freeze({
     readerNotes: '',
     scanPrompt: '',
     notes: true,                // translator's notes (역주) under the lines that need them
-    notePlace: 'end',           // 'end': numbered across the message and listed at its end; 'line': under each line
+    notePlace: 'end',
+    classicRead: true,          // classical idioms and verses: read aloud in hanja sound, meaning in a note           // 'end': numbered across the message and listed at its end; 'line': under each line
     // reading
     tapOriginal: true,
     origMode: 'below',          // below | bubble | replace
@@ -218,7 +219,7 @@ export const notesOn = () => S().notes !== false;
 
 function cacheKey(from, to, nuance, body, notes = notesOn()) {
     const s = S();
-    return hash(`${from}|${to}|${nuance}|${notes ? 'n' : ''}|${hash(promptFor(s, to, from))}|${instructionTag(body)}|${body}`);
+    return hash(`${from}|${to}|${nuance}|${notes ? 'n' : ''}${s.classicRead ? 'c' : ''}|${hash(promptFor(s, to, from))}|${instructionTag(body)}|${body}`);
 }
 
 export async function rememberBodies(from, to, nuance, sources, bodies, notes = notesOn()) {

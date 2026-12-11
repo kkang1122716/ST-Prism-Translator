@@ -247,3 +247,14 @@ import { proseOnly, detectLanguage as dl } from '../lib/lang.js';
     assert.ok(sys.includes('CHEN GONG (陳宮)') && sys.includes('traditional'));
 }
 console.log('scan language tests passed');
+
+{
+    // Classical phrases: read aloud, meaning in a note (or in brackets when notes are off).
+    const on = buildSystem({ settings: { classicRead: true, langPrompts: {} }, sourceLang: 'Chinese', targetLang: 'Korean', nuance: 3, text: '修身齊家治國平天下', notes: true });
+    assert.ok(on.includes('수신제가치국평천하') && on.includes("translator's note") && !on.includes('{{classic_meaning}}'));
+    const off = buildSystem({ settings: { classicRead: true, langPrompts: {} }, sourceLang: 'Chinese', targetLang: 'Korean', nuance: 3, text: 'x', notes: false });
+    assert.ok(off.includes('in brackets in Korean'));
+    const none = buildSystem({ settings: { langPrompts: {} }, sourceLang: 'Chinese', targetLang: 'Korean', nuance: 3, text: 'x' });
+    assert.ok(!none.includes('Classical phrases'));
+}
+console.log('classical phrase tests passed');
