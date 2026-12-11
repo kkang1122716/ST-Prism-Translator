@@ -2,7 +2,7 @@
 
 import { LANGS, LANG_LABEL, NUANCE, buildScanSystem, SCAN_DEFAULT, SCAN_FORMAT, voiceNames, PROMPT_VARS, lintPrompt, TASK_RULES, formatRules, NOTES_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
 import { segmentize, parseJsonObject, tidy, packScan } from '../lib/segment.js';
-import { isInLanguage } from '../lib/lang.js';
+import { isInLanguage, detectLanguage } from '../lib/lang.js';
 import { callModel, listProfiles } from '../lib/api.js';
 import { cacheCount, cacheClear } from '../lib/cache.js';
 import { ctx, S, save, esc, hooks, bookOwner, getBook, buildMessages, forEachExtra, storageStats } from './core.js';
@@ -524,17 +524,27 @@ function mergeBook(book, data, overwrite) {
     return { added, updated };
 }
 
+/** The language the story is written in, read from the chat's recent replies, or the setting. */
+function scanStoryLang() {
+    const s = S();
+    const recent = (ctx().chat || []).filter(m => !m.is_user && !m.is_system && m.mes).slice(-5).map(m => m.mes).join('\n');
+    const seen = detectLanguage(recent.replace(/<[^>]*>/g, ' '));
+    if (seen) return seen;
+    return s.storyLang && s.storyLang !== 'Auto' ? s.storyLang : '';
+}
+
 async function runScan() {
     const s = S();
     if (!bookOwner()) { toastr.info('캐릭터 채팅에서 쓸 수 있어요.', 'Prism'); return false; }
     if (!s.scan.chat && !s.scan.card && !s.scan.world) { toastr.info('수집할 출처를 하나 이상 골라 주세요.', 'Prism'); return false; }
     const chunks = await scanMaterial();
+    const storyLang = scanStoryLang();
     if (!chunks.length) { toastr.info('고른 출처에 읽을 내용이 없어요.', 'Prism'); return false; }
     let added = 0, failed = 0, lastError = '';
     for (let i = 0; i < chunks.length; i++) {
         if (chunks.length > 1) toastr.info(`${i + 1} / ${chunks.length} 읽는 중…`, 'Prism', { timeOut: 2500 });
         try {
-            const reply = await callModel(s, [{ role: 'system', content: buildScanSystem(s.viewLang, s.scanPrompt) }, { role: 'user', content: chunks[i] }], { maxTokens: Math.max(8000, Number(s.maxTokens) || 0) });
+            const reply = await callModel(s, [{ role: 'system', content: buildScanSystem(s.viewLang, s.scanPrompt, storyLang) }, { role: 'user', content: chunks[i] }], { maxTokens: Math.max(8000, Number(s.maxTokens) || 0) });
             added += mergeBook(getBook(true), parseJsonObject(reply), false).added;
             save();
         } catch (e) {
@@ -613,7 +623,7 @@ async function openBook() {
                   <div class="pz-note">무엇을 모으고 어떤 모양으로 적을지 정해요. {{target_lang}} 자리에 감상 언어가 들어가요. 칸을 비우면 기본값을 써요.</div>
                   <textarea class="text_pole pz-scan-text" rows="12" data-scan-prompt>${esc(String(s.scanPrompt || '').trim() || SCAN_DEFAULT)}</textarea>
                   <button class="menu_button" data-scan-reset><i class="fa-solid fa-rotate-left"></i> 기본값으로</button>
-                  <div class="pz-sub">답 형식 (고정: 확장이 읽는 모양이라 바꿀 수 없어요)</div><pre class="pz-fixed-text">${esc(SCAN_FORMAT)}</pre>
+                  <div class="pz-sub">답 형식 (고정: 확장이 읽는 모양이라 바꿀 수 없어요)</div><pre class="pz-fixed-text">${esc(SCAN_FORMAT.replace('{{story_rule}}', '- (이야기 언어: 최근 대화에서 알아낸 언어로 이름과 용어를 적으라는 줄이 여기 들어가요)'))}</pre>
                 </details>
                 <button class="menu_button pz-wide pz-go" ${view.busy ? 'disabled' : ''}><i class="fa-solid ${view.busy ? 'fa-spinner fa-spin' : 'fa-wand-magic-sparkles'}"></i> 이 설정으로 수집</button>`;
         }

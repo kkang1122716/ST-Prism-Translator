@@ -188,3 +188,9 @@ console.log('voice name tests passed');
     assert.ok(sys.includes('STYLE-GJ'), 'found through the glossary');
 }
 console.log('voice via glossary test passed');
+{
+    const zh = buildScanSystem('Korean', '', 'Chinese (Simplified)');
+    assert.ok(zh.includes('written in Chinese (Simplified)') && !zh.includes('{{story_rule}}'));
+    assert.ok(!buildScanSystem('Korean').includes('{{story_rule}}'));
+}
+console.log('scan story language test passed');
