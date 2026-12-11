@@ -37,6 +37,20 @@ export function rerender(id) {
     c.updateMessageBlock(id, m);
     mesEl(id).removeClass('pz-orig-view');
     decorate(id);
+    announceRendered(id, m);
+}
+
+/**
+ * Tell other extensions that the message was drawn again. Scripts that turn a card's HTML
+ * code block into a live panel (such as JS-Slash-Runner) do their work on this event; without
+ * it the panel stays as raw code after a translation. Prism's own handler leaves a translated
+ * message alone, so this does not start another translation.
+ */
+function announceRendered(id, m) {
+    const { eventSource, event_types: E } = ctx();
+    const type = m.is_user ? E?.USER_MESSAGE_RENDERED : E?.CHARACTER_MESSAGE_RENDERED;
+    if (!eventSource?.emit || !type) return;
+    setTimeout(() => { try { void eventSource.emit(type, id); } catch { /* another extension failed */ } }, 0);
 }
 
 function setProgress(id, done, total) {
@@ -118,6 +132,7 @@ function toggleOriginal(id) {
     if (el.hasClass('pz-orig-view')) { rerender(id); return; }
     el.find('.mes_text').html(c.messageFormatting(m.mes, m.name, m.is_system, m.is_user, id));
     el.addClass('pz-orig-view');
+    announceRendered(id, m);
 }
 
 /* ------------------------------------------------------------------ */
@@ -157,7 +172,10 @@ function originalHtml(m, id, block, root) {
     if (node && holds(node) && !node.querySelector(BLOCK_SELECTOR)) return node.innerHTML;
     const fits = [...ghost.querySelectorAll(BLOCK_SELECTOR)].filter(holds);
     const best = fits.find(el => !fits.some(o => o !== el && el.contains(o)));
-    return best ? best.innerHTML : null;
+    if (best) return best.innerHTML;
+    // No one block of the original holds these lines (a card's script laid the two out
+    // differently): show the source lines themselves, as plain text.
+    return slotsOfBlock(m, block).map(k => esc(plain(seg.slots[k].body))).join('<br>');
 }
 
 const norm = (t) => String(t ?? '').replace(/["“”「」『』'‘’*_~`]/g, '').replace(/\s+/g, ' ').trim();
