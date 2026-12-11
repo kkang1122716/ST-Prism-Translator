@@ -10,12 +10,12 @@
 // - A line-level cache in IndexedDB (lib/cache.js) avoids paying twice for the same line.
 
 import { hash, segmentize, assemble, extractBodies, numbered, parseNumbered, tidy, batches, suspicious, acceptLine } from '../lib/segment.js';
-import { buildSystem, buildUser, presetMessages, promptFor, splitWords, pairKey, LANG_LABEL, termSources } from '../lib/prompt.js';
+import { buildSystem, buildUser, presetMessages, promptFor, splitWords, pairKey, LANG_LABEL, termSources, buildPolishSystem, buildPolishUser } from '../lib/prompt.js';
 import { callModel, cancelledError } from '../lib/api.js';
 import { isInLanguage, detectLanguage, sameLanguage } from '../lib/lang.js';
 import { cacheGet, cacheSet } from '../lib/cache.js';
-import { extractNotes, attachNotes, stripMarks, textWithoutNotes } from '../lib/notes.js';
-import { shortLines } from '../lib/check.js';
+import { extractNotes, attachNotes, stripMarks, textWithoutNotes, toMarked } from '../lib/notes.js';
+import { shortLines, sameSize } from '../lib/check.js';
 
 export const MODULE = 'prism_translator';
 export const ctx = () => SillyTavern.getContext();
@@ -67,6 +67,7 @@ export const DEFAULTS = Object.freeze({
     books: {},
     // storage
     keepVersions: 3,
+    polish: false,              // 다듬기 단계 (experimental): a second request rewords lines that read as translated
     clearAltOnMerge: true,
     mergePrefer: '',            // how the AI picks between versions: '' | 'natural' | 'literal'
     cacheOn: true,
@@ -163,8 +164,9 @@ export const isStale = (m) => !!(m?.extra?.prism && !prismOf(m));
 export function versionsOf(m) {
     const p = prismOf(m);
     if (!p || !m.extra.display_text) return [];
-    return [{ t: m.extra.display_text, n: p.n, label: '현재' },
-        ...(p.alt || []).map((a, i) => ({ t: a.t, n: a.n, label: `이전 ${i + 1}` }))];
+    const kind = (k) => ({ draft: ' · 초벌', polished: ' · 다듬음' }[k] || '');
+    return [{ t: m.extra.display_text, n: p.n, label: `현재${kind(p.k)}` },
+        ...(p.alt || []).map((a, i) => ({ t: a.t, n: a.n, label: `이전 ${i + 1}${kind(a.k)}` }))];
 }
 
 /** Translated bodies of the current translation, aligned with segmentize(m.mes). */
@@ -176,13 +178,15 @@ export function currentBodies(m, seg = segmentize(m.mes)) {
  * Store a new translation, keeping the previous one as an older version when asked.
  * @param {object} m chat message
  * @param {string} text new display text
- * @param {{ n?: number, keepPrev?: boolean, partial?: boolean }} opt
+ * @param {{ n?: number, keepPrev?: boolean, partial?: boolean, kind?: ''|'draft'|'polished', minKeep?: number }} opt
+ *   kind marks a draft and its polished version (다듬기 단계); minKeep keeps at least that many
+ *   older versions whatever the setting, so a draft is never dropped by its own polishing.
  */
-export function storeTranslation(m, text, { n = 0, keepPrev = false, partial = false } = {}) {
+export function storeTranslation(m, text, { n = 0, keepPrev = false, partial = false, kind = '', minKeep = 0 } = {}) {
     const s = S();
     const old = prismOf(m);
-    const prev = old && m.extra.display_text ? { t: m.extra.display_text, n: old.n } : null;
-    const keep = Math.max(0, (Number(s.keepVersions) || 1) - 1);
+    const prev = old && m.extra.display_text ? { t: m.extra.display_text, n: old.n, ...(old.k ? { k: old.k } : {}) } : null;
+    const keep = Math.max(minKeep, (Number(s.keepVersions) || 1) - 1);
     let alt = keepPrev ? [...(prev ? [prev] : []), ...(old?.alt || [])] : (old?.alt || []);
     alt = alt.filter((a, i, arr) => a.t !== text && arr.findIndex(b => b.t === a.t) === i).slice(0, keep);
     m.extra ??= {};
@@ -190,6 +194,7 @@ export function storeTranslation(m, text, { n = 0, keepPrev = false, partial = f
     const p = { h: hash(m.mes), n };
     if (alt.length) p.alt = alt;
     if (partial) p.p = 1;
+    if (kind) p.k = kind;
     // Lines that look too short for their source (something may be missing): shown with a mark.
     const seg = segmentize(m.mes);
     const short = shortLines(seg.slots.map(x => x.body), extractBodies(seg, text) || []);
@@ -405,6 +410,47 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
 }
 
 /**
+ * 다듬기 단계: send the source and draft of the given lines and take back only the lines the
+ * model reworded. A revised line is kept only when its tags, macros and note markers match and
+ * its length stays close to the draft, so the pass cannot add or drop content unnoticed.
+ * @param {object} seg segmentize() of the source
+ * @param {string[]} bodies shown draft lines (notes included)
+ * @param {boolean[]} pick which lines to polish
+ * @returns {Promise<{ bodies: string[], changed: number }>}
+ */
+async function polishSlots(seg, bodies, pick, { from, to, signal }) {
+    const s = S();
+    const out = bodies.slice();
+    const items = seg.slots.map((slot, k) => ({ k, source: slot.body, ...toMarked(bodies[k]) })).filter(x => pick[x.k]);
+    if (!items.length) return { bodies: out, changed: 0 };
+    const lim = batchLimits();
+    const groups = batches(items.map(it => it.source + it.text), Math.min(lim.chars, 8000), Math.min(lim.count, 40));
+    const system = buildPolishSystem(to, from, s.readerNotes);
+    let changed = 0;
+    await Promise.all(groups.map(idx => withSlot(async () => {
+        if (signal?.aborted) throw cancelledError();
+        const sub = idx.map(i => items[i]);
+        const user = buildPolishUser(sub.map((it, j) => ({ id: j + 1, source: it.source, draft: it.text })));
+        const reply = tidy(await callModel(s, [{ role: 'system', content: system }, { role: 'user', content: user }], { signal }));
+        const map = parseNumbered(reply, 0);
+        sub.forEach((it, j) => {
+            let v = map.get(j + 1);
+            if (!v) return;
+            v = v.replace(/^\s*(?:REVISED|DRAFT|FINAL)\s*[:：]\s*/i, '');
+            if (/^\s*SOURCE\s*[:：]/i.test(v)) return;
+            const marks = (t) => [...String(t).matchAll(/\[\^\s*(\d+)\s*\]/g)].map(x => x[1]).sort().join(',');
+            if (marks(v) !== marks(it.text)) return;                       // a note would be lost or invented
+            if (suspicious(it.source, stripMarks(v))) return;
+            const ok = acceptLine(it.source, v, { macros: s.apiMode !== 'main' });
+            if (!ok || stripMarks(ok) === stripMarks(it.text) || !sameSize(it.text, ok)) return;
+            out[it.k] = it.notes.size ? attachNotes(ok, it.notes) : ok;
+            changed++;
+        });
+    })));
+    return { bodies: out, changed };
+}
+
+/**
  * Translate one chat message, or some of its paragraphs.
  * @param {number} id
  * @param {{ redo?: boolean, nuance?: number, quiet?: boolean, only?: number[] }} [opt]
@@ -444,7 +490,20 @@ export async function translateMessage(id, { redo = false, nuance, quiet = false
         const base = only && isOurs(m) ? currentBodies(m, res.seg) : res.seg.slots.map(x => x.body);
         const merged = base.map((b, k) => res.out[k] ?? b);
         const partial = !!only && (!isOurs(m) || !!prismOf(m)?.p);
-        storeTranslation(m, assemble(res.seg, merged), { n: used, keepPrev: redo || (!!only && isOurs(m)), partial });
+        const polish = !!s.polish;
+        storeTranslation(m, assemble(res.seg, merged), { n: used, keepPrev: redo || (!!only && isOurs(m)), partial, kind: polish ? 'draft' : '' });
+        if (polish) {
+            // Show the draft at once, then polish it; the draft stays as an older version to compare.
+            hooks.onDraft?.(id);
+            await saveChatSoon();
+            const fixed = await polishSlots(res.seg, merged, res.out.map((x, k) => !!x && x !== res.seg.slots[k].body), {
+                from: storyLangOf(source), to: s.viewLang, signal: ctrl.signal,
+            }).catch(e => { if (e?.name === 'AbortError') throw e; console.warn('[Prism] polish', e); return null; });
+            if (!mine() || c.chat[id] !== m || m.mes !== source) return false;
+            if (fixed?.changed) storeTranslation(m, assemble(res.seg, fixed.bodies), { n: used, keepPrev: true, partial, kind: 'polished', minKeep: 1 });
+            if (!quiet && fixed) toastr.info(fixed.changed ? `${fixed.changed}개 문단을 다듬었어요. 번역본 모아보기에서 초벌과 비교할 수 있어요.` : '다듬을 곳이 없었어요.', 'Prism', { timeOut: 4000 });
+            if (!fixed && !quiet) toastr.warning('다듬기 요청이 실패해서 초벌을 그대로 두었어요.', 'Prism');
+        }
         hooks.onDone?.(id);
         await saveChatSoon();
         if (res.missing) toastr.warning(`${res.missing}개 문단은 번역 결과가 없어 원문을 그대로 두었어요.`, 'Prism');
@@ -482,7 +541,7 @@ export function saveChatSoon() {
 }
 
 /** UI callbacks, filled in by the chat UI module. */
-export const hooks = { onBusy: null, onProgress: null, onDone: null, onIdle: null, onSettingsChanged: null };
+export const hooks = { onBusy: null, onProgress: null, onDraft: null, onDone: null, onIdle: null, onSettingsChanged: null };
 
 /* ---------------- storage helpers ---------------- */
 

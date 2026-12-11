@@ -56,3 +56,27 @@ console.log('examples and background tests passed');
     assert.ok(scan.includes('"setting"') && scan.includes('one line in Korean') && !scan.includes('{{'));
 }
 console.log('merge and scan prompt tests passed');
+
+import { toMarked, attachNotes } from '../lib/notes.js';
+import { sameSize } from '../lib/check.js';
+import { buildPolishSystem, buildPolishUser } from '../lib/prompt.js';
+{
+    // A shown line goes back to [^n] form and returns unchanged after attachNotes.
+    const shown = attachNotes('비단 도포[^1]를 입은 하북[^2] 상인', new Map([[1, '도포: 옛 남자 겉옷.'], [2, '하북: 황하 북쪽.']]));
+    const m = toMarked(shown);
+    assert.equal(m.text, '비단 도포[^1]를 입은 하북[^2] 상인');
+    assert.equal(m.notes.get(2), '하북: 황하 북쪽.');
+    assert.equal(attachNotes(m.text, m.notes), shown);
+    // The story's own <sup>[5]</sup> with no note stays as it is.
+    assert.equal(toMarked('각주<sup>[5]</sup> 있음').text, '각주<sup>[5]</sup> 있음');
+    // Length guard: rewording passes, adding or dropping a sentence does not.
+    const d = '그녀는 그의 손을 잡는 것이었다. 그리고 조용히 웃었다.';
+    assert.ok(sameSize(d, '그녀는 그 손을 꼭 잡고 조용히 웃었다.'));
+    assert.ok(!sameSize(d, '그녀는 웃었다.'));
+    assert.ok(!sameSize(d, d + ' 창밖에는 비가 내리고 있었고 바람이 세차게 불어왔다.'));
+    const sys = buildPolishSystem('Korean', 'Chinese (Simplified)', '대사는 반말');
+    assert.ok(sys.includes('leave it out') && sys.includes('Do not add, drop') && sys.includes('대사는 반말') && sys.includes('NONE'));
+    assert.ok(!sys.includes('# Your task and its limits'));
+    assert.equal(buildPolishUser([{ id: 1, source: '你来了', draft: '네가 왔다' }]), '[#1] SOURCE: 你来了\n[#1] DRAFT: 네가 왔다');
+}
+console.log('polish tests passed');

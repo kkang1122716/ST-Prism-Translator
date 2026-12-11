@@ -83,6 +83,7 @@ function setProgress(id, done, total) {
 
 hooks.onBusy = (id) => decorate(id);
 hooks.onProgress = setProgress;
+hooks.onDraft = (id) => rerender(id);
 hooks.onDone = (id) => rerender(id);
 hooks.onIdle = (id) => { mesEl(id).find('.pz-progress').remove(); decorate(id); };
 

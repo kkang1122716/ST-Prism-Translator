@@ -60,6 +60,7 @@ function html() {
         ${tog('contextOn', '앞 번역 참고하기', '앞 메시지들의 원문·번역을 함께 보내 말투·호칭을 일관되게 유지해요')}
         <label class="pz-field pz-inline-field"><span>참고할 메시지 수</span><input class="text_pole" type="number" min="1" max="10" data-k="contextCount" data-type="number"></label>
         ${tog('notes', '역주 달기', '낯선 용어·말장난·고사·옛 직함이나 복식처럼 찾아봐야 알 말에 붙여요. 화면에만 보이고 대화 모델에는 가지 않아요')}
+        ${tog('polish', '다듬기 단계 <em class="pz-exp">실험</em>', '번역 뒤 원문과 초벌을 한 번 더 보내서 번역투나 어색한 줄만 고쳐요. 요청이 두 번이라 느리고 토큰이 더 들어요. 초벌은 이전 번역본으로 남아서 번역본 모아보기에서 비교하고 문단마다 고를 수 있어요')}
         ${tog('classicRead', '고전 구절은 한자음으로', '修身齊家治國平天下 같은 성어·경구·시구를 풀어 쓰지 않고 “수신제가치국평천하”처럼 읽어 주고, 뜻은 역주로 달아요(역주가 꺼져 있으면 괄호로)')}
         <div class="pz-sub">역주 위치</div>
         ${seg('notePlace', 'pz_noteplace', [['end', '메시지 끝에 모아 보기', 'fa-list-ol'], ['line', '그 문단 바로 아래', 'fa-arrow-turn-down']])}
