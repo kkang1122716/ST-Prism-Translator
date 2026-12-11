@@ -345,7 +345,7 @@ export function mountSettings() {
         if (k === 'viewLang' || k === 'storyLang') promptToCurrent();
         if (k === 'enabled' || k === 'btnPlace' || k.startsWith('btns.')) refreshButtons();
         if (k === 'enabled') decorateAll();
-        if (k === 'notePlace') ctx().chat.forEach((m, i) => { if (isOurs(m)) rerender(i); });
+        if (k === 'notePlace') ctx().chat.forEach((m, i) => { if (isOurs(m) && $(`#chat .mes[mesid="${i}"]`).length) rerender(i); });
     });
     $('#pz_dial').on('click', 'button', function () { S().nuance = Number(this.dataset.n); save(); derived(); });
     $('#pz_swap').on('click', () => {
@@ -786,7 +786,7 @@ function exportBook() {
     if (!book || (!book.voices.length && !book.glossary.length)) { toastr.info('내보낼 항목이 없어요.', 'Prism'); return; }
     const data = {
         format: 'prism-book', version: 1, name: book.name, exportedAt: new Date().toISOString(),
-        voices: book.voices.filter(v => v.name?.trim()).map(v => ({ name: v.name.trim(), style: v.style || '', words: v.words || '' })),
+        voices: book.voices.filter(v => v.name?.trim()).map(v => ({ name: v.name.trim(), aliases: v.aliases || '', style: v.style || '', words: v.words || '' })),
         glossary: book.glossary.filter(g => g.src?.trim() && g.dst?.trim()).map(g => ({ src: g.src.trim(), dst: g.dst.trim() })),
     };
     const a = document.createElement('a');

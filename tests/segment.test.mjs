@@ -163,6 +163,11 @@ import { packScan } from '../lib/segment.js';
     const long = packScan(['a'.repeat(70000)], 30000);
     assert.deepEqual(long.map(c => c.length), [30000, 30000, 10000]);
     assert.deepEqual(packScan([], 30000), []);
+    // A long part is cut at a line break near the end, and never inside a surrogate pair.
+    const lines = packScan(['a'.repeat(25000) + '\n' + 'b'.repeat(20000)], 30000);
+    assert.deepEqual(lines.map(c => c.length), [25000, 20000]);
+    const emoji = packScan(['a'.repeat(29999) + '😀' + 'c'.repeat(10)], 30000);
+    assert.ok(emoji.join('') === 'a'.repeat(29999) + '😀' + 'c'.repeat(10) && emoji[0].length === 29999);
 }
 console.log('scan packing tests passed');
 
@@ -256,5 +261,8 @@ console.log('scan language tests passed');
     assert.ok(off.includes('in brackets in Korean'));
     const none = buildSystem({ settings: { langPrompts: {} }, sourceLang: 'Chinese', targetLang: 'Korean', nuance: 3, text: 'x' });
     assert.ok(!none.includes('Classical phrases'));
+    // The user's Korean going into a Chinese story gets no pinyin rule.
+    const zh = buildSystem({ settings: { classicRead: true, langPrompts: {} }, sourceLang: 'Korean', targetLang: 'Chinese (Simplified)', nuance: 3, text: 'x' });
+    assert.ok(!zh.includes('Classical phrases'));
 }
 console.log('classical phrase tests passed');

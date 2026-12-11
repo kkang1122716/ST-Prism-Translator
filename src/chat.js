@@ -184,7 +184,13 @@ const norm = (t) => String(t ?? '').replace(/["“”「」『』'‘’*_~`]/g,
 /** Which slots of the message are shown inside this block. */
 function slotsOfBlock(m, block) {
     const clone = block.cloneNode(true);
-    clone.querySelectorAll('.pz-orig, .pz-acts, .pz-footnotes, sup.pz-fn').forEach(e => e.remove());
+    clone.querySelectorAll('.pz-orig, .pz-acts, .pz-footnotes').forEach(e => e.remove());
+    // Note markers and notes are not part of the line (withoutNotes drops them from the stored
+    // text too), in either note layout.
+    clone.querySelectorAll('sup, small').forEach(e => {
+        const t = e.textContent.trim();
+        if ((e.tagName === 'SUP' && /^\[\d+\]$/.test(t)) || (e.tagName === 'SMALL' && /^\[\d+\]\s/.test(t))) e.remove();
+    });
     const shown = norm(clone.textContent);
     const seg = segmentize(m.mes);
     const now = currentBodies(m, seg);
