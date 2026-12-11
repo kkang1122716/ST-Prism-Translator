@@ -2,7 +2,7 @@
 
 import { LANGS, LANG_LABEL, NUANCE, buildScanSystem, SCAN_DEFAULT, SCAN_FORMAT, voiceNames, termSources, compactGlossary, PROMPT_VARS, lintPrompt, TASK_RULES, formatRules, NOTES_RULES, buildUser, pairKey, promptSource } from '../lib/prompt.js';
 import { segmentize, parseJsonObject, tidy, packScan } from '../lib/segment.js';
-import { isInLanguage, detectLanguage } from '../lib/lang.js';
+import { isInLanguage, detectLanguage, proseOnly } from '../lib/lang.js';
 import { callModel, listProfiles } from '../lib/api.js';
 import { cacheCount, cacheClear } from '../lib/cache.js';
 import { ctx, S, save, esc, hooks, bookOwner, getBook, buildMessages, forEachExtra, storageStats } from './core.js';
@@ -494,8 +494,14 @@ async function scanMaterial() {
     if (sc.chat && Number(sc.chatCount) > 0) {
         const recent = c.chat.filter(m => !m.is_system && m.mes).slice(-Number(sc.chatCount)).map(m => `${m.name}: ${m.mes}`).join('\n\n');
         if (recent) parts.push(`### Recent story\n${recent.slice(-15000)}`);
+        return packScan(parts, SCAN_CHUNK);
     }
-    return packScan(parts, SCAN_CHUNK);
+    // Without the chat, the model cannot see how the story itself writes names
+    // (陈宫 or 陳宮 or Chen Gong). A short piece of the latest replies goes with every request.
+    const story = c.chat.filter(m => !m.is_user && !m.is_system && m.mes).slice(-3).map(m => proseOnly(m.mes)).join('\n').trim().slice(-2500);
+    if (!story) return packScan(parts, SCAN_CHUNK);
+    const head = `### Story sample (shows how the story writes names; match it)\n${story}\n\n`;
+    return packScan(parts, SCAN_CHUNK - head.length).map(x => head + x);
 }
 
 
@@ -534,7 +540,7 @@ function mergeBook(book, data, overwrite) {
 function scanStoryLang() {
     const s = S();
     const recent = (ctx().chat || []).filter(m => !m.is_user && !m.is_system && m.mes).slice(-5).map(m => m.mes).join('\n');
-    const seen = detectLanguage(recent.replace(/<[^>]*>/g, ' '));
+    const seen = detectLanguage(proseOnly(recent));
     if (seen) return seen;
     return s.storyLang && s.storyLang !== 'Auto' ? s.storyLang : '';
 }
@@ -570,7 +576,19 @@ async function openBook() {
     const s = S();
     const sc = s.scan;
     if (!sc.worldBooks?.length) sc.worldBooks = knownBooks().filter(b => b.tag).map(b => b.name);
-    const view = { tab: 'voices', filter: '', entries: {}, busy: false };
+    const view = { tab: 'voices', filter: '', entries: {}, busy: false, sel: new Set(), last: null };
+    const clearSel = () => { view.sel = new Set(); view.last = null; };
+    // Bar above a list: select all shown, delete the selected, delete everything.
+    const selBar = (shown, total) => `
+        <div class="pz-row-inline pz-selbar">
+          <label class="pz-selall"><input type="checkbox" data-selall ${shown.length && shown.every(i => view.sel.has(i)) ? 'checked' : ''}><span>전체 선택</span></label>
+          <small class="pz-selhint">Shift를 누르고 고르면 범위로 골라요</small>
+          <button class="menu_button" data-seldel ${view.sel.size ? '' : 'disabled'}><i class="fa-solid fa-trash-can"></i> 선택 삭제 <b class="pz-selcount">${view.sel.size}</b></button>
+          <button class="menu_button" data-delall ${total ? '' : 'disabled'}><i class="fa-solid fa-dumpster"></i> 전체 삭제</button>
+        </div>`;
+    const selBox = (i) => `<input type="checkbox" class="pz-sel" data-sel="${i}" ${view.sel.has(i) ? 'checked' : ''} title="선택">`;
+    /** Indices of the rows the current tab shows, in screen order. */
+    const shownRows = () => [...root.querySelectorAll('.pz-sel')].map(x => Number(x.dataset.sel));
     const root = document.createElement('div');
     root.className = 'pz-pop pz-book';
 
@@ -579,9 +597,10 @@ async function openBook() {
         let body = '';
         if (view.tab === 'voices') {
             body = `<button class="menu_button pz-wide" data-add="voice"><i class="fa-solid fa-plus"></i> 말투 추가</button>`
+                + selBar(b.voices.map((_, i) => i), b.voices.length)
                 + (b.voices.length ? b.voices.map((v, i) => `
                 <div class="pz-vcard" data-i="${i}">
-                  <div class="pz-row-inline"><input class="text_pole" data-v="name" placeholder="이름 (원문 표기 그대로)" value="${esc(v.name)}">
+                  <div class="pz-row-inline">${selBox(i)}<input class="text_pole" data-v="name" placeholder="이름 (원문 표기 그대로)" value="${esc(v.name)}">
                   <button class="menu_button pz-icon" data-del="voice" data-i="${i}" title="삭제"><i class="fa-solid fa-trash-can"></i></button></div>
                   <input class="text_pole" data-v="aliases" placeholder="다른 이름 (자, 호칭, 번역 이름 등, 쉼표로)" value="${esc(v.aliases || '')}">
                   <textarea class="text_pole" rows="2" data-v="style" placeholder="말투 (반말/존댓말, 어미, 1인칭 등)">${esc(v.style)}</textarea>
@@ -594,9 +613,10 @@ async function openBook() {
                 <button class="menu_button" data-add="term"><i class="fa-solid fa-plus"></i> 추가</button>
                 <button class="menu_button" data-compact title="번역이 같은 줄을 한 줄로 합쳐요 (예: Lü Bu, Lu Bu → 여포)"><i class="fa-solid fa-compress"></i> 같은 번역 합치기</button></div>
                 <div class="pz-note">원문 칸에 쉼표로 여러 표기를 적으면 한 줄로 함께 써요 (예: 陈宫, Chen Gong).</div>`
+                + selBar(list.map(x => x.i), b.glossary.length)
                 + (list.length ? list.map(({ g, i }) => `
                 <div class="pz-term" data-i="${i}">
-                  <input class="text_pole" data-g="src" placeholder="원문 (여러 표기는 쉼표로)" value="${esc(g.src)}">
+                  ${selBox(i)}<input class="text_pole" data-g="src" placeholder="원문 (여러 표기는 쉼표로)" value="${esc(g.src)}">
                   <i class="fa-solid fa-arrow-right pz-arrow"></i>
                   <input class="text_pole" data-g="dst" placeholder="번역" value="${esc(g.dst)}">
                   <button class="menu_button pz-icon" data-del="term" data-i="${i}" title="삭제"><i class="fa-solid fa-trash-can"></i></button>
@@ -647,7 +667,7 @@ async function openBook() {
 
     root.addEventListener('change', async (ev) => {
         const t = ev.target;
-        if (t.name === 'pz_btab') { view.tab = t.value; await render(); return; }
+        if (t.name === 'pz_btab') { view.tab = t.value; clearSel(); await render(); return; }
         if (t.dataset.scan) { sc[t.dataset.scan] = t.checked; save(); await render(); return; }
         if (t.dataset.wbook) {
             const set = new Set(sc.worldBooks); if (t.checked) set.add(t.dataset.wbook); else set.delete(t.dataset.wbook);
@@ -667,6 +687,7 @@ async function openBook() {
         const b = getBook(true);
         if (t.matches('.pz-filter')) {
             view.filter = t.value;
+            clearSel();
             render().then(() => { const f = root.querySelector('.pz-filter'); f?.focus(); f?.setSelectionRange(f.value.length, f.value.length); });
             return;
         }
@@ -675,10 +696,54 @@ async function openBook() {
         if (t.dataset.v) { const i = Number(t.closest('.pz-vcard').dataset.i); if (b.voices[i]) { b.voices[i][t.dataset.v] = t.value; save(); } }
         if (t.dataset.g) { const i = Number(t.closest('.pz-term').dataset.i); if (b.glossary[i]) { b.glossary[i][t.dataset.g] = t.value; save(); } }
     });
+    root.addEventListener('click', (ev) => {
+        const box = ev.target.closest('.pz-sel, [data-selall]');
+        if (!box) return;
+        const rows = shownRows();
+        if (box.matches('[data-selall]')) {
+            rows.forEach(i => (box.checked ? view.sel.add(i) : view.sel.delete(i)));
+            view.last = null;
+        } else {
+            const i = Number(box.dataset.sel);
+            const a = rows.indexOf(view.last), z = rows.indexOf(i);
+            if (ev.shiftKey && a >= 0 && z >= 0) {
+                // Range: everything between the last box and this one takes this box's state.
+                for (const k of rows.slice(Math.min(a, z), Math.max(a, z) + 1)) box.checked ? view.sel.add(k) : view.sel.delete(k);
+                window.getSelection?.()?.removeAllRanges();
+            } else if (box.checked) view.sel.add(i); else view.sel.delete(i);
+            view.last = i;
+        }
+        // Update the boxes and the bar in place, so the list does not jump.
+        root.querySelectorAll('.pz-sel').forEach(x => { x.checked = view.sel.has(Number(x.dataset.sel)); });
+        const all = root.querySelector('[data-selall]');
+        if (all) all.checked = rows.length > 0 && rows.every(k => view.sel.has(k));
+        const del = root.querySelector('[data-seldel]');
+        if (del) { del.disabled = !view.sel.size; del.querySelector('.pz-selcount').textContent = view.sel.size; }
+    });
+    const ask = async (text) => {
+        const c2 = ctx();
+        if (typeof c2.callGenericPopup === 'function') return !!(await c2.callGenericPopup(text, c2.POPUP_TYPE.CONFIRM));
+        return window.confirm(text);
+    };
     root.addEventListener('click', async (ev) => {
         const t = ev.target.closest('button');
         if (!t) return;
         const b = getBook(true);
+        const list = view.tab === 'terms' ? b.glossary : b.voices;
+        const what = view.tab === 'terms' ? '용어' : '말투';
+        if (t.dataset.seldel !== undefined) {
+            if (!view.sel.size || !(await ask(`고른 ${what} ${view.sel.size}개를 지울까요? 되돌릴 수 없어요.`))) return;
+            const keep = list.filter((_, i) => !view.sel.has(i));
+            if (view.tab === 'terms') b.glossary = keep; else b.voices = keep;
+            clearSel(); save(); await render(); return;
+        }
+        if (t.dataset.delall !== undefined) {
+            if (!list.length || !(await ask(`${what} ${list.length}개를 모두 지울까요? 되돌릴 수 없어요.`))) return;
+            if (view.tab === 'terms') b.glossary = []; else b.voices = [];
+            clearSel(); save(); await render(); return;
+        }
+        // Adding, deleting one row or merging moves the rows: start the selection over.
+        if (t.dataset.add || t.dataset.del || t.dataset.compact !== undefined) clearSel();
         if (t.dataset.add === 'voice') b.voices.unshift({ name: '', aliases: '', style: '', words: '' });
         else if (t.dataset.add === 'term') { view.filter = ''; b.glossary.unshift({ src: '', dst: '' }); }
         else if (t.dataset.del === 'voice') b.voices.splice(Number(t.dataset.i), 1);

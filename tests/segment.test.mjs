@@ -235,3 +235,15 @@ import { termSources, compactGlossary } from '../lib/prompt.js';
     assert.ok(!sys.includes('Cao Cao'));
 }
 console.log('glossary forms tests passed');
+
+import { proseOnly, detectLanguage as dl } from '../lib/lang.js';
+{
+    // Panels with lots of CSS must not hide the story's language.
+    const css = '.a{color:red;background:blue;font-family:serif;border:1px solid gray;padding:4px}'.repeat(5);
+    const msg = `<style>${css}</style><div class="p">陈宫说道：「主公且慢，此事需从长计议。」</div>`;
+    assert.equal(proseOnly(msg), '陈宫说道：「主公且慢，此事需从长计议。」');
+    assert.equal(dl(proseOnly(msg), 5), 'Chinese (Simplified)');
+    const sys = buildScanSystem('Korean', '', 'Chinese (Simplified)');
+    assert.ok(sys.includes('CHEN GONG (陳宮)') && sys.includes('traditional'));
+}
+console.log('scan language tests passed');
