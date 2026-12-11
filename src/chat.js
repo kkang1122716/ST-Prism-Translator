@@ -17,37 +17,61 @@ import {
 
 const mesEl = (id) => $(`#chat .mes[mesid="${id}"]`);
 
-export function decorate(id) {
+export function decorate(id, node = null) {
     const m = ctx().chat[id];
-    const el = mesEl(id);
+    const el = node ? $(node) : mesEl(id);
     if (!m || !el.length) return;
-    el.toggleClass('pz-ours', isOurs(m));
-    el.toggleClass('pz-partial', !!prismOf(m)?.p);
+    const p = prismOf(m);
+    const ours = !!(m.extra?.display_text && p);
+    el.toggleClass('pz-ours', ours);
+    el.toggleClass('pz-partial', !!p?.p);
     el.toggleClass('pz-foreign', isForeign(m));
-    el.toggleClass('pz-has-alt', (prismOf(m)?.alt?.length || 0) > 0);
+    el.toggleClass('pz-has-alt', (p?.alt?.length || 0) > 0);
     el.toggleClass('pz-busy', jobs.has(Number(id)));
     if (!el.find('.pz-btn').length) placeButtons(el);
-    if (!isOurs(m) || el.hasClass('pz-orig-view')) return;
+    if (!ours || el.hasClass('pz-orig-view')) return;
     const box = el.find('.mes_text')[0];
     if (S().notePlace !== 'line') gatherFootnotes(box);
-    markShort(m, box);
+    markShort(m, p, box);
 }
 
 /** Mark the paragraphs whose translation looks too short for the source (prism.s). */
-function markShort(m, box) {
-    const short = new Set(prismOf(m)?.s || []);
-    if (!box || !short.size || box.querySelector('.pz-short')) return;
+function markShort(m, p, box) {
+    const short = (p?.s || []).filter(Number.isInteger);
+    if (!box || !short.length || box.querySelector('.pz-short')) return;
+    // Only the short lines are looked for, and each paragraph's text is read once.
     const seg = segmentize(m.mes);
     const now = currentBodies(m, seg);
-    for (const block of box.querySelectorAll(BLOCK_SELECTOR)) {
-        if (block.closest('.pz-orig, .pz-acts, .pz-footnotes') || block.querySelector(BLOCK_SELECTOR)) continue;
-        if (!slotsOfBlock(m, block, seg, now).some(k => short.has(k))) continue;
+    const keys = short.filter(k => seg.slots[k]).map(k => slotKeys(seg, now, k)).filter(x => x.a || x.b);
+    if (!keys.length) return;
+    for (const block of leafBlocks(box)) {
+        const shown = blockText(block);
+        if (!shown || !keys.some(({ a, b }) => (a && shown.includes(a)) || (b && shown.includes(b)))) continue;
         block.classList.add('pz-short');
         block.title = '원문보다 많이 짧아요. 빠진 내용이 있을 수 있어요. 눌러서 원문과 비교해 보세요.';
     }
 }
-export function decorateAll() { $('#chat .mes').each((_, e) => decorate(Number(e.getAttribute('mesid')))); }
 
+/**
+ * Draw the Prism parts of every message on screen. The newest messages (the ones in view
+ * when a chat opens) are done at once and the rest a few at a time, so a long chat opens
+ * without waiting for Prism. A later call takes over from an unfinished one.
+ */
+let drawRun = 0;
+export function decorateAll() {
+    const run = ++drawRun;
+    const els = [...document.querySelectorAll('#chat .mes')].reverse();
+    const step = (from, count) => {
+        if (run !== drawRun) return;
+        const end = Math.min(els.length, from + count);
+        for (let i = from; i < end; i++) {
+            const e = els[i];
+            if (e.isConnected) decorate(Number(e.getAttribute('mesid')), e);
+        }
+        if (end < els.length) setTimeout(() => step(end, 15), 0);
+    };
+    step(0, 10);
+}
 export function rerender(id) {
     const c = ctx();
     const m = c.chat[id];
@@ -199,21 +223,54 @@ function originalHtml(m, id, block, root) {
 
 const norm = (t) => String(t ?? '').replace(/["“”「」『』'‘’*_~`]/g, '').replace(/\s+/g, ' ').trim();
 
+/** Paragraph-like blocks with no block inside them, outside Prism's own parts. */
+function leafBlocks(box) {
+    const all = box.querySelectorAll(BLOCK_SELECTOR);
+    const skip = [...box.querySelectorAll('.pz-orig, .pz-acts, .pz-footnotes')];
+    const out = [];
+    for (let i = 0; i < all.length; i++) {
+        const b = all[i];
+        if (i + 1 < all.length && b.contains(all[i + 1])) continue;   // holds another block (document order)
+        if (skip.length && skip.some(x => x.contains(b))) continue;
+        out.push(b);
+    }
+    return out;
+}
+
+/**
+ * The text a reader sees in a block, without Prism's own parts and without note markers
+ * and notes (withoutNotes drops them from the stored text too), in either note layout.
+ */
+function blockText(block) {
+    let out = '';
+    const walk = (n) => {
+        for (let c = n.firstChild; c; c = c.nextSibling) {
+            if (c.nodeType === 3) { out += c.data; continue; }
+            if (c.nodeType !== 1) continue;
+            if (c.classList.contains('pz-orig') || c.classList.contains('pz-acts') || c.classList.contains('pz-footnotes')) continue;
+            if (c.tagName === 'SUP' || c.tagName === 'SMALL') {
+                const t = c.textContent.trim();
+                if ((c.tagName === 'SUP' && /^\[\d+\]$/.test(t)) || (c.tagName === 'SMALL' && /^\[\d+\]\s/.test(t))) continue;
+            }
+            walk(c);
+        }
+    };
+    walk(block);
+    return norm(out);
+}
+
+/** What a slot looks like on screen: its translation (a) and its source (b), first 60 letters. */
+function slotKeys(seg, now, k) {
+    return { a: norm(plain(withoutNotes(now[k]))).slice(0, 60), b: norm(plain(seg.slots[k].body)).slice(0, 60) };
+}
+
 /** Which slots of the message are shown inside this block. */
 function slotsOfBlock(m, block, seg = segmentize(m.mes), now = currentBodies(m, seg)) {
-    const clone = block.cloneNode(true);
-    clone.querySelectorAll('.pz-orig, .pz-acts, .pz-footnotes').forEach(e => e.remove());
-    // Note markers and notes are not part of the line (withoutNotes drops them from the stored
-    // text too), in either note layout.
-    clone.querySelectorAll('sup, small').forEach(e => {
-        const t = e.textContent.trim();
-        if ((e.tagName === 'SUP' && /^\[\d+\]$/.test(t)) || (e.tagName === 'SMALL' && /^\[\d+\]\s/.test(t))) e.remove();
-    });
-    const shown = norm(clone.textContent);
+    const shown = blockText(block);
     const hits = [];
+    if (!shown) return hits;
     seg.slots.forEach((slot, k) => {
-        const a = norm(plain(withoutNotes(now[k]))).slice(0, 60);
-        const b = norm(plain(slot.body)).slice(0, 60);
+        const { a, b } = slotKeys(seg, now, k);
         if ((a && shown.includes(a)) || (b && shown.includes(b))) hits.push(k);
     });
     return hits;

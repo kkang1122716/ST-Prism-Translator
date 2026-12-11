@@ -324,7 +324,8 @@ export function refreshPanel() {
         ? `<b>${esc(owner.name)}</b> <small>말투 ${b?.voices.length || 0} · 용어 ${b?.glossary.length || 0} · 예시 ${b?.examples.length || 0} — 이 캐릭터의 모든 채팅에서 함께 써요</small>`
         : '<small>캐릭터 채팅을 열면 관리할 수 있어요.</small>');
     derived();
-    refreshStore();
+    // The storage numbers read the line cache from the browser's database: only when shown.
+    if ($('#pz_settings details.pz-card[data-card="store"]').prop('open')) refreshStore();
 }
 
 export function mountSettings() {
