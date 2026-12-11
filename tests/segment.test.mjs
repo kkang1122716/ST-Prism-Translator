@@ -195,8 +195,8 @@ console.log('voice via glossary test passed');
 }
 console.log('scan story language test passed');
 
-// A card's state line and chosen data tags are never sent; tag attributes must come back unchanged.
-import { setKeepTags } from '../lib/segment.js';
+// Card markup: tags, attributes and record keys stay; the text inside them is translated.
+import { recordKeys } from '../lib/segment.js';
 {
     const card = [
         '<state>◆era: 興平二年◆phase: 午后◆season: 秋◆role: 流民</state>',
@@ -206,18 +206,16 @@ import { setKeepTags } from '../lib/segment.js';
         '<choices>',
         '[대화 對話] 端着两串山楂走过去坐下',
         '</choices>',
-        '<status>시간: 흥평 2년</status>',
-        'Note: she said: hi there: friend', // prose with colons, no leading tag
     ].join('\n');
-    setKeepTags('');
-    const plainSlots = segmentize(card).slots.map(s => s.line);
-    assert.ok(!plainSlots.includes(0), 'state record line is not sent');
-    assert.ok(plainSlots.includes(5) && plainSlots.includes(8));
-    setKeepTags('choices, <status>');
-    const kept = segmentize(card).slots.map(s => s.line);
-    assert.deepEqual(kept, [2, 3, 8]);
-    setKeepTags('');
+    const slots = segmentize(card).slots.map(s => s.line);
+    assert.deepEqual(slots, [0, 2, 3, 5], 'text inside every tag is sent');
+    const st = '<state>◆era: 興平二年◆phase: 午后◆season: 秋</state>';
+    assert.deepEqual(recordKeys(st), ['◆era:', '◆phase:', '◆season:']);
+    assert.ok(acceptLine(st, '<state>◆era: 흥평 2년◆phase: 오후◆season: 가을</state>'), 'values translated, keys kept');
+    assert.equal(acceptLine(st, '<state>◆시대: 흥평 2년◆phase: 오후◆season: 가을</state>'), null, 'a translated key is refused');
+    assert.equal(acceptLine(st, '<state>◆era: 흥평 2년◆season: 가을</state>'), null, 'a dropped field is refused');
+    assert.ok(acceptLine('他说: 好。', '그가 말했다: 좋아.'), 'ordinary colon prose is free');
     assert.equal(acceptLine('<v n="王老" e="irritated">“说了多少回！”</v>', '<v n="왕 노인" e="irritated">“몇 번을!”</v>'), null);
     assert.ok(acceptLine('<v n="王老" e="irritated">“说了多少回！”</v>', '<v n="王老" e="irritated">“몇 번을!”</v>'));
 }
-console.log('card data tag tests passed');
+console.log('card markup tests passed');

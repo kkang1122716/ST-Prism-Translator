@@ -9,7 +9,7 @@
 //   p = 1 when only some paragraphs were translated.
 // - A line-level cache in IndexedDB (lib/cache.js) avoids paying twice for the same line.
 
-import { hash, setKeepTags, segmentize, assemble, extractBodies, numbered, parseNumbered, tidy, batches, suspicious, acceptLine } from '../lib/segment.js';
+import { hash, segmentize, assemble, extractBodies, numbered, parseNumbered, tidy, batches, suspicious, acceptLine } from '../lib/segment.js';
 import { buildSystem, buildUser, presetMessages, promptFor, splitWords, pairKey, LANG_LABEL } from '../lib/prompt.js';
 import { callModel, cancelledError } from '../lib/api.js';
 import { isInLanguage, detectLanguage, sameLanguage } from '../lib/lang.js';
@@ -34,7 +34,6 @@ export const DEFAULTS = Object.freeze({
     contextOn: true,
     contextCount: 2,
     keepWords: '',
-    keepTags: '',
     readerNotes: '',
     scanPrompt: '',
     notes: true,                // translator's notes (역주) under the lines that need them
@@ -69,12 +68,10 @@ export const DEFAULTS = Object.freeze({
     cacheMax: 3000,
 });
 
-let keptTagsSeen = null;
 export function S() {
     const all = ctx().extensionSettings;
     if (!all[MODULE]) all[MODULE] = structuredClone(DEFAULTS);
     const s = all[MODULE];
-    if (s.keepTags !== keptTagsSeen) { keptTagsSeen = s.keepTags; setKeepTags(s.keepTags); }
     for (const [k, v] of Object.entries(DEFAULTS)) {
         if (!Object.hasOwn(s, k)) s[k] = structuredClone(v);
         else if (v && typeof v === 'object' && !Array.isArray(v) && k !== 'books' && k !== 'langPrompts') {

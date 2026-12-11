@@ -292,6 +292,17 @@ function onTextTap(ev) {
         runAct(act.dataset.act, id, blockEl);
         return;
     }
+    // A double or triple click belongs to someone else (selecting a word, another
+    // extension's "triple-click to edit"): take back what the first click opened.
+    if (ev.detail > 1) {
+        const tapped = t.closest('.mes_text') && blockOf(t, t.closest('.mes_text'));
+        if (tapped) {
+            tapped.querySelectorAll(':scope > .pz-orig').forEach(e => e.remove());
+            if (swapped.has(tapped)) { tapped.innerHTML = swapped.get(tapped); swapped.delete(tapped); tapped.classList.remove('pz-swapped'); }
+            if (floating?.block === tapped) closeFloating();
+        }
+        return;
+    }
     if (t.closest('.pz-orig')) { t.closest('.pz-orig').remove(); return; }
     if (t.closest('a, button, img, video, audio, input, textarea, select, summary, details, code, pre, .pz-progress, .mes_reasoning_details')) return;
     if (String(window.getSelection?.() || '').length) return; // the user is selecting text
