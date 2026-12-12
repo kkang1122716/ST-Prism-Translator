@@ -8,7 +8,7 @@ import { callModel } from '../lib/api.js';
 import {
     ctx, S, esc, jobs, hooks, isOurs, isForeign, isStale, prismOf, versionsOf, currentBodies,
     storeTranslation, dropTranslation, translateMessage, translateSlots, rememberBodies, withSlot,
-    cancelMessage, cancelAll, storyLangOf, getBook, save,
+    cancelMessage, cancelAll, storyLangOf, getBook, save, autoOn, editRetranslate, chatAuto, setChatAuto, inChat,
 } from './core.js';
 
 /* ------------------------------------------------------------------ */
@@ -738,7 +738,7 @@ export async function translateChat() {
 
 function wantsAuto(m, type) {
     const s = S();
-    if (!s.enabled || !s.autoTranslate || !m || m.is_system) return false;
+    if (!s.enabled || !autoOn() || !m || m.is_system) return false;
     if (m.is_user && !s.translateUser) return false;
     if (type === 'first_message' && !s.autoGreeting) return false;
     return true;
@@ -754,8 +754,7 @@ function onRendered(id, type) {
         if (!m.extra.display_text) { delete m.extra.prism; }
         else {
             // Never leave an old translation on screen next to a changed source (e.g. after "continue").
-            const s = S();
-            if (s.enabled && s.retranslateOnEdit && (!m.is_user || s.translateUser)) translateMessage(id, { quiet: true });
+            if (editRetranslate(m)) translateMessage(id, { quiet: true });
             else { dropTranslation(m); rerender(id); }
             return;
         }
@@ -769,9 +768,8 @@ function onUpdated(id) {
     if (!m) return;
     const job = jobs.get(id);
     if (job && job.source !== m.mes) {               // edited while its translation was running
-        const s = S();
         if (isStale(m)) { dropTranslation(m); rerender(id); }
-        if (s.enabled && s.retranslateOnEdit && (!m.is_user || s.translateUser)) translateMessage(id, { quiet: true });
+        if (editRetranslate(m)) translateMessage(id, { quiet: true });
         else cancelMessage(id);
         return;
     }
@@ -779,8 +777,7 @@ function onUpdated(id) {
     if (!isStale(m)) { decorate(id); return; }      // untranslated, or another extension's
     dropTranslation(m);
     rerender(id);
-    const s = S();
-    if (s.enabled && s.retranslateOnEdit && (!m.is_user || s.translateUser)) translateMessage(id, { quiet: true });
+    if (editRetranslate(m)) translateMessage(id, { quiet: true });
 }
 
 export function registerChat() {
@@ -823,4 +820,21 @@ export function registerCommands() {
     add('prism-versions', 'Prism: 번역본을 모아 보고 좋은 부분을 골라요.', (i) => openVersions(i));
     add('prism-edit', 'Prism: 번역을 손수정해요.', (i) => openEditor(i));
     add('prism-chat', 'Prism: 화면의 번역 안 된 메시지를 모두 번역해요.', () => translateChat(), []);
+    const autoArg = [SlashCommandArgument.fromProps({ description: 'on / off / default', typeList: [ARGUMENT_TYPE.STRING], isRequired: false })];
+    SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+        name: 'prism-auto',
+        helpString: 'Prism: 이 채팅방의 자동 번역을 켜거나(on) 끄거나(off) 기본 설정을 따르게(default) 해요. 값 없이 쓰면 지금 상태를 알려 줘요.',
+        unnamedArgumentList: autoArg,
+        callback: (_a, v) => {
+            const w = String(v ?? '').trim().toLowerCase();
+            if (w) {
+                if (!inChat()) { toastr.info('채팅방을 연 뒤에 쓸 수 있어요.', 'Prism'); return ''; }
+                setChatAuto(w === 'on' ? true : w === 'off' ? false : null);
+                hooks.onChatAuto?.();
+            }
+            const own = chatAuto();
+            toastr.info(`이 채팅방: ${autoOn() ? '자동 번역' : '자동 번역 안 함'}${own === null ? ' (기본 설정)' : ''}`, 'Prism');
+            return '';
+        },
+    }));
 }

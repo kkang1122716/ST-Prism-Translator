@@ -119,3 +119,41 @@ await new Promise(r => setTimeout(r, 150));
 s.storyLang = 'English';
 s.langPrompts = {};
 console.log('core smoke tests passed');
+
+// Already in the reading language: a line too short to judge follows the whole message.
+{
+  s.skipSameLang = true; s.cacheOn = false; s.viewLang = 'Korean'; s.storyLang = 'Auto';
+  const sent = [];
+  globalThis.replyFor = (user) => { sent.push(user); return [...user.matchAll(/\[#(\d+)\] (.*)/g)].map(m => `[#${m[1]}] KO:${m[2]}`).join('\n'); };
+  const src = '아까 점심에 미카엘이 고기를 산더미처럼 얹어 주었다.\n\n<img src="x.png">\n\n응.\n\n그는 사과 스티커를 떼어 내고 웃었다.';
+  const r = await core.translateSlots(src, { from: 'Korean', to: 'Korean', nuance: 3, mesId: 0 });
+  assert.equal(r.sent, 0, 'nothing sent for a Korean message');
+  assert.equal(sent.length, 0);
+  // a Japanese line inside a Korean message is still sent
+  const r2 = await core.translateSlots(src + '\n\n「そのリンゴ、バラキエルの仕業だろ。」', { from: 'Japanese', to: 'Korean', nuance: 3, mesId: 0 });
+  assert.equal(r2.sent, 1, 'only the Japanese line');
+  globalThis.replyFor = null; s.skipSameLang = false;
+}
+
+// Per-chat auto translation.
+{
+  context.chatMetadata = {}; context.chatId = 'chat-1';
+  let metaSaves = 0; context.saveMetadataDebounced = () => { metaSaves++; };
+  s.autoTranslate = true; s.retranslateOnEdit = true; s.enabled = true;
+  assert.equal(core.chatAuto(), null);
+  assert.equal(core.autoOn(), true);
+  assert.equal(core.editRetranslate({ is_user: false }), true);
+  core.setChatAuto(false);
+  assert.equal(context.chatMetadata.prism_auto, false);
+  assert.equal(core.autoOn(), false, 'this chat is manual');
+  assert.equal(core.editRetranslate({ is_user: false }), false, 'no retranslation after an edit either');
+  s.autoTranslate = false; core.setChatAuto(true);
+  assert.equal(core.autoOn(), true, 'this chat is automatic despite the default');
+  core.setChatAuto(null);
+  assert.ok(!('prism_auto' in context.chatMetadata));
+  assert.equal(core.autoOn(), false);
+  assert.equal(metaSaves, 3);
+  context.chatMetadata = {}; // another chat follows the default
+  assert.equal(core.chatAuto(), null);
+}
+console.log('per-chat auto and same-language tests passed');

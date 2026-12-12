@@ -5,7 +5,7 @@ import { segmentize, tidy } from '../lib/segment.js';
 import { isInLanguage } from '../lib/lang.js';
 import { callModel, listProfiles } from '../lib/api.js';
 import { cacheCount, cacheClear } from '../lib/cache.js';
-import { ctx, S, save, esc, hooks, bookOwner, getBook, buildMessages, forEachExtra, storageStats, isOurs } from './core.js';
+import { ctx, S, save, esc, hooks, bookOwner, getBook, buildMessages, forEachExtra, storageStats, isOurs, chatAuto, setChatAuto, inChat, autoOn } from './core.js';
 import { refreshButtons, decorateAll, rerender, translateChat } from './chat.js';
 import { openBook, exportBook, importBook } from './book.js';
 
@@ -45,7 +45,13 @@ function html() {
           <label class="pz-field"><span>보는 언어</span><select class="text_pole" data-k="viewLang">${langOptions(false)}</select></label>
         </div>
         <div class="pz-note">이야기 언어를 <b>자동 감지</b>로 두면 메시지마다 언어를 보고, 프롬프트 카드에 그 언어 조합 칸이 있으면 그걸 써요. 언어를 정해 두었는데 다른 언어 메시지가 오면 한 번 알려 드려요.</div>
-        ${tog('autoTranslate', 'AI 응답 자동 번역')}
+        ${tog('autoTranslate', 'AI 응답 자동 번역', '모든 채팅방의 기본값이에요')}
+        <div class="pz-chat-auto" id="pz_chat_auto">
+          <div class="pz-sub">이 채팅방</div>
+          <div class="pz-seg">${[['', '기본값 따르기'], ['on', '자동 번역'], ['off', '자동 번역 안 함']].map(([v, label]) => `
+            <label><input type="radio" name="pz_chat_auto" value="${v}" data-chat-auto><span>${label}</span></label>`).join('')}</div>
+          <div class="pz-note" id="pz_chat_auto_note"></div>
+        </div>
         ${tog('autoGreeting', '첫 인사말(그리팅)도 자동 번역', '끄면 그리팅은 번역 버튼을 눌렀을 때만 번역해요')}
         ${tog('translateUser', '내 메시지도 번역')}
         ${tog('skipSameLang', '이미 보는 언어인 문장은 건너뛰기', '줄마다 확인해서 이미 보는 언어인 줄은 그대로 둬요')}
@@ -246,7 +252,7 @@ function derived() {
     const story = langLabel(s.storyLang), view = langLabel(s.viewLang);
     $('#pz_hero_line').html(`<span>${esc(story)} <i class="fa-solid fa-arrow-right"></i> ${esc(view)}</span><span>${esc(NUANCE[s.nuance]?.label || '')}</span><span>${esc(ROUTE[s.apiMode])}</span>`);
     const sum = {
-        lang: `${story} → ${view} · ${s.autoTranslate ? '자동' : '수동'}`,
+        lang: `${story} → ${view} · ${autoOn() ? '자동' : '수동'}${chatAuto() !== null ? ' (이 채팅방)' : ''}`,
         style: `${NUANCE[s.nuance]?.label || ''}${s.contextOn ? ` · 앞 ${s.contextCount}개 참고` : ''}${s.notes !== false ? ' · 역주' : ''}`,
         read: s.tapOriginal ? { below: '아래에 펼치기', bubble: '말풍선', replace: '문단 바꾸기' }[s.origMode] : '문단 탭 꺼짐',
         buttons: s.btnPlace === 'bar' ? '바로 보이게' : '… 메뉴 안',
@@ -317,7 +323,21 @@ async function refreshStore() {
     $('#pz_cache_n').text(`(${await cacheCount().catch(() => 0)}줄)`);
 }
 
+/** Show this chat's own auto-translation choice. */
+function syncChatAuto() {
+    const own = chatAuto();
+    const open = inChat();
+    const v = own === true ? 'on' : own === false ? 'off' : '';
+    $('#pz_chat_auto input[data-chat-auto]').each(function () { this.checked = this.value === v; this.disabled = !open; });
+    $('#pz_chat_auto').toggleClass('pz-disabled', !open);
+    $('#pz_chat_auto_note').text(!open ? '채팅방을 열면 고를 수 있어요.'
+        : own === false ? '이 채팅방에서는 새 메시지도, 수정한 메시지도 저절로 번역하지 않아요. 번역 버튼으로는 번역돼요.'
+            : own === true ? '이 채팅방에서는 기본값과 상관없이 AI 응답을 자동 번역해요.'
+                : `지금은 기본값을 따라 ${S().autoTranslate ? '자동 번역해요' : '자동 번역하지 않아요'}. 이 채팅방에만 따로 정할 수 있어요.`);
+}
+
 export function refreshPanel() {
+    syncChatAuto();
     const owner = bookOwner();
     const b = getBook();
     $('#pz_owner').html(owner
@@ -351,8 +371,16 @@ export function mountSettings() {
         if (k === 'viewLang' || k === 'storyLang') promptToCurrent();
         if (k === 'enabled' || k === 'btnPlace' || k.startsWith('btns.')) refreshButtons();
         if (k === 'enabled') decorateAll();
+        if (k === 'autoTranslate') syncChatAuto();
         if (k === 'notePlace') ctx().chat.forEach((m, i) => { if (isOurs(m) && $(`#chat .mes[mesid="${i}"]`).length) rerender(i); });
     });
+    root.on('change', 'input[data-chat-auto]', function () {
+        if (!this.checked) return;
+        setChatAuto(this.value === 'on' ? true : this.value === 'off' ? false : null);
+        syncChatAuto();
+        derived();
+    });
+    hooks.onChatAuto = () => { syncChatAuto(); derived(); };
     $('#pz_dial').on('click', 'button', function () { S().nuance = Number(this.dataset.n); save(); derived(); });
     $('#pz_swap').on('click', () => {
         const s = S();

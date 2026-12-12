@@ -88,6 +88,32 @@ export function S() {
     return s;
 }
 export const save = () => ctx().saveSettingsDebounced();
+
+/* ---------------- per-chat auto translation ---------------- */
+
+/** This chat's own auto-translation choice: true / false, or null to follow the setting. */
+export function chatAuto() {
+    const v = ctx().chatMetadata?.prism_auto;
+    return v === true || v === false ? v : null;
+}
+/** Set (true / false) or clear (null) this chat's own choice. Saved with the chat. */
+export function setChatAuto(v) {
+    const c = ctx();
+    const md = c.chatMetadata;
+    if (!md) return false;
+    if (v === true || v === false) md.prism_auto = v; else delete md.prism_auto;
+    (c.saveMetadataDebounced || c.saveMetadata)?.();
+    return true;
+}
+/** Is a chat open (a place to keep a per-chat choice)? */
+export const inChat = () => { const c = ctx(); return !!(c.chatId ?? c.getCurrentChatId?.()); };
+/** Does this chat translate new AI messages by itself? */
+export const autoOn = () => chatAuto() ?? !!S().autoTranslate;
+/** May a changed message be translated again by itself? Never in a chat switched to manual. */
+export const editRetranslate = (m) => {
+    const s = S();
+    return !!(s.enabled && s.retranslateOnEdit && chatAuto() !== false && m && (!m.is_user || s.translateUser));
+};
 export const esc = (t) => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /* ---------------- concurrency ---------------- */
@@ -357,8 +383,11 @@ export async function translateSlots(source, { from, to, nuance, speaker, mesId,
     let same = 0;
 
     if (s.skipSameLang) {
+        // A line too short to judge (an image, a name, "응.") follows the whole message.
+        const whole = isInLanguage(source, to);
         targets = targets.filter(k => {
-            if (isInLanguage(bodies[k], to) === true) { same++; return false; }
+            const v = isInLanguage(bodies[k], to);
+            if (v === true || (v === null && whole === true)) { same++; return false; }
             return true;
         });
     }
@@ -541,7 +570,7 @@ export function saveChatSoon() {
 }
 
 /** UI callbacks, filled in by the chat UI module. */
-export const hooks = { onBusy: null, onProgress: null, onDraft: null, onDone: null, onIdle: null, onSettingsChanged: null };
+export const hooks = { onBusy: null, onProgress: null, onDraft: null, onDone: null, onIdle: null, onSettingsChanged: null, onChatAuto: null };
 
 /* ---------------- storage helpers ---------------- */
 
